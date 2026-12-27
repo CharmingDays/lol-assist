@@ -1,4 +1,4 @@
-# LoL Coaching
+# LoL Assist
 
 Personal League of Legends post-game coaching desktop app for Kowaii. Feedback is shown after a game ends, not during play.
 
@@ -226,7 +226,7 @@ On Windows the updater artifacts are the NSIS installer or MSI plus matching `.s
   "platforms": {
     "windows-x86_64": {
       "signature": "CONTENTS OF THE .sig FILE",
-      "url": "https://github.com/CharmingDays/lol-assist/releases/download/v0.1.1/LoL-Coaching_0.1.1_x64-setup.exe"
+      "url": "https://github.com/CharmingDays/lol-assist/releases/download/v0.1.1/LoL-Assist_0.1.1_x64-setup.exe"
     }
   }
 }
