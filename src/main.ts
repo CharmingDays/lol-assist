@@ -63,10 +63,14 @@ async function boot() {
 
 async function reloadDashboard() {
   dashboard = await invoke<Dashboard>("load_dashboard");
-  trendRange = dashboard.trends.range || trendRange;
   versusChampion = dashboard.versus.champion || versusChampion;
   versusRole = dashboard.versus.role || versusRole;
   versusSample = dashboard.versus.sample || versusSample;
+  if (trendRange && trendRange !== dashboard.trends.range) {
+    dashboard.trends = await invoke<TrendsView>("load_trends", { range: trendRange });
+  } else {
+    trendRange = dashboard.trends.range || trendRange;
+  }
   await hydrateIcons(dashboard);
   render();
 }
@@ -512,6 +516,7 @@ function bindUi() {
       trendRange = Number(button.dataset.range);
       if (!dashboard) return;
       dashboard.trends = await invoke<TrendsView>("load_trends", { range: trendRange });
+      await hydrateIcons(dashboard);
       render();
     };
   });

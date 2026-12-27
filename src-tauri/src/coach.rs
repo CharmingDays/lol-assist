@@ -23,7 +23,10 @@ pub fn last_game_review(games: &[GameRecord], challenger: &[GameRecord]) -> Opti
     };
 
     let mut takeaways = Vec::new();
-    if game.death_minutes.iter().any(|minute| *minute >= 18.0 && *minute <= 26.0)
+    if game
+        .death_minutes
+        .iter()
+        .any(|minute| *minute >= 18.0 && *minute <= 26.0)
         || game.wards_before_deaths.iter().any(|warded| !*warded)
     {
         takeaways.push(Takeaway {
@@ -100,7 +103,11 @@ pub fn last_game_review(games: &[GameRecord], challenger: &[GameRecord]) -> Opti
     });
 
     Some(LastGameReview {
-        result: if game.won { "Victory".into() } else { "Defeat".into() },
+        result: if game.won {
+            "Victory".into()
+        } else {
+            "Defeat".into()
+        },
         won: game.won,
         champion: game.champion.clone(),
         role: role_label(&game.role),
@@ -142,7 +149,11 @@ pub fn last_game_review(games: &[GameRecord], challenger: &[GameRecord]) -> Opti
             StatCard {
                 label: "Kill participation".into(),
                 value: pct(game.kill_participation),
-                detail: format!("{} of {} kills", game.kills + game.assists, team_kills_est.max(1)),
+                detail: format!(
+                    "{} of {} kills",
+                    game.kills + game.assists,
+                    team_kills_est.max(1)
+                ),
                 comparison: delta_points(game.kill_participation - avg.kill_participation),
                 tone: tone_higher(game.kill_participation, avg.kill_participation),
             },
@@ -169,13 +180,21 @@ pub fn trends_view(games: &[GameRecord], challenger: &[GameRecord], range: u32) 
         .filter(|game| role_label(&game.role) == "mid lane")
         .cloned()
         .collect();
-    let chall = averages(if chall_mids.is_empty() { challenger } else { &chall_mids });
+    let chall = averages(if chall_mids.is_empty() {
+        challenger
+    } else {
+        &chall_mids
+    });
     let recent = averages(&sample.iter().take(10).cloned().collect::<Vec<_>>());
-    let previous = averages(&sample.iter().skip(10).take(10).cloned().collect::<Vec<_>>());
+    let previous = averages(&sample.iter().skip(10).cloned().collect::<Vec<_>>());
+    let mut subtitle = format!("{wins} wins, {losses} losses.");
+    if sample.len() < range as usize {
+        subtitle.push_str(&format!(" {} games available.", sample.len()));
+    }
 
     TrendsView {
         title: format!("Your last {range} games"),
-        subtitle: format!("{wins} wins, {losses} losses."),
+        subtitle,
         range,
         cards: vec![
             TrendCard {
@@ -183,7 +202,11 @@ pub fn trends_view(games: &[GameRecord], challenger: &[GameRecord], range: u32) 
                 value: format_one(avg.cs_min),
                 delta: trend_delta(recent.cs_min - previous.cs_min, true, range),
                 tone: tone_higher(recent.cs_min, previous.cs_min),
-                series: sample.iter().rev().map(|game| per_min(game.cs as f64, game.duration_secs)).collect(),
+                series: sample
+                    .iter()
+                    .rev()
+                    .map(|game| per_min(game.cs as f64, game.duration_secs))
+                    .collect(),
                 challenger_mid: if chall.games > 0 { chall.cs_min } else { 0.0 },
                 challenger_label: challenger_label(chall.games, &format!("{:.1}", chall.cs_min)),
             },
@@ -201,21 +224,36 @@ pub fn trends_view(games: &[GameRecord], challenger: &[GameRecord], range: u32) 
                 value: format_two(avg.vision_min),
                 delta: trend_delta(recent.vision_min - previous.vision_min, true, range),
                 tone: tone_higher(recent.vision_min, previous.vision_min),
-                series: sample.iter().rev().map(|game| per_min(game.vision as f64, game.duration_secs)).collect(),
-                challenger_mid: if chall.games > 0 { chall.vision_min } else { 0.0 },
-                challenger_label: challenger_label(chall.games, &format!("{:.2}", chall.vision_min)),
+                series: sample
+                    .iter()
+                    .rev()
+                    .map(|game| per_min(game.vision as f64, game.duration_secs))
+                    .collect(),
+                challenger_mid: if chall.games > 0 {
+                    chall.vision_min
+                } else {
+                    0.0
+                },
+                challenger_label: challenger_label(
+                    chall.games,
+                    &format!("{:.2}", chall.vision_min),
+                ),
             },
             TrendCard {
                 label: "Gold per minute".into(),
                 value: format!("{:.0}", avg.gold_min),
                 delta: trend_delta(recent.gold_min - previous.gold_min, false, range),
                 tone: tone_higher(recent.gold_min, previous.gold_min),
-                series: sample.iter().rev().map(|game| per_min(game.gold as f64, game.duration_secs)).collect(),
+                series: sample
+                    .iter()
+                    .rev()
+                    .map(|game| per_min(game.gold as f64, game.duration_secs))
+                    .collect(),
                 challenger_mid: if chall.games > 0 { chall.gold_min } else { 0.0 },
                 challenger_label: challenger_label(chall.games, &format!("{:.0}", chall.gold_min)),
             },
         ],
-        games: sample.iter().take(8).map(recent_game).collect(),
+        games: sample.iter().map(recent_game).collect(),
         changes: change_notes(&sample, &recent, &previous, &chall),
     }
 }
@@ -228,12 +266,19 @@ pub fn versus_view(
     sample: &str,
 ) -> VersusView {
     let champion = if champion.is_empty() {
-        games.first().map(|game| game.champion.as_str()).unwrap_or("Ahri")
+        games
+            .first()
+            .map(|game| game.champion.as_str())
+            .unwrap_or("Ahri")
     } else {
         champion
     };
     let role = if role.is_empty() { "Mid lane" } else { role };
-    let sample = if sample.is_empty() { "Last 9 games" } else { sample };
+    let sample = if sample.is_empty() {
+        "Last 9 games"
+    } else {
+        sample
+    };
     let take = match sample {
         "Last 5 games" => 5,
         "Last 20 games" => 20,
@@ -242,20 +287,32 @@ pub fn versus_view(
 
     let you: Vec<GameRecord> = games
         .iter()
-        .filter(|game| game.champion.eq_ignore_ascii_case(champion) && role_title(&game.role) == role)
+        .filter(|game| {
+            game.champion.eq_ignore_ascii_case(champion) && role_title(&game.role) == role
+        })
         .take(take)
         .cloned()
         .collect();
     let them: Vec<GameRecord> = challenger
         .iter()
-        .filter(|game| game.champion.eq_ignore_ascii_case(champion) && role_title(&game.role) == role)
+        .filter(|game| {
+            game.champion.eq_ignore_ascii_case(champion) && role_title(&game.role) == role
+        })
         .cloned()
         .collect();
     let you_avg = averages(&you);
     let them_avg = averages(&them);
     let groups = compare_groups(&you_avg, &them_avg);
-    let ahead = groups.iter().flat_map(|group| group.rows.iter()).filter(|row| row.ahead).count();
-    let behind = groups.iter().flat_map(|group| group.rows.iter()).filter(|row| !row.ahead).count();
+    let ahead = groups
+        .iter()
+        .flat_map(|group| group.rows.iter())
+        .filter(|row| row.ahead)
+        .count();
+    let behind = groups
+        .iter()
+        .flat_map(|group| group.rows.iter())
+        .filter(|row| !row.ahead)
+        .count();
 
     let mut champions: Vec<String> = games.iter().map(|game| game.champion.clone()).collect();
     champions.sort();
@@ -287,8 +344,18 @@ pub fn versus_view(
         role: role.into(),
         sample: sample.into(),
         champions,
-        roles: vec!["Mid lane".into(), "Top".into(), "Jungle".into(), "Bot".into(), "Support".into()],
-        samples: vec!["Last 5 games".into(), "Last 9 games".into(), "Last 20 games".into()],
+        roles: vec![
+            "Mid lane".into(),
+            "Top".into(),
+            "Jungle".into(),
+            "Bot".into(),
+            "Support".into(),
+        ],
+        samples: vec![
+            "Last 5 games".into(),
+            "Last 9 games".into(),
+            "Last 20 games".into(),
+        ],
         groups,
         cs_chart: cs_chart(&you, &them),
         start_notes: start_notes(&you_avg, &them_avg),
@@ -360,7 +427,13 @@ fn compare_groups(you: &Averages, them: &Averages) -> Vec<CompareGroup> {
         CompareGroup {
             title: "Farming and gold".into(),
             rows: vec![
-                compare_row("CS at 10 minutes", you.cs_at_10, them.cs_at_10, false, false),
+                compare_row(
+                    "CS at 10 minutes",
+                    you.cs_at_10,
+                    them.cs_at_10,
+                    false,
+                    false,
+                ),
                 compare_row("CS per minute", you.cs_min, them.cs_min, false, false),
                 compare_row("Gold per minute", you.gold_min, them.gold_min, false, false),
             ],
@@ -368,8 +441,20 @@ fn compare_groups(you: &Averages, them: &Averages) -> Vec<CompareGroup> {
         CompareGroup {
             title: "Fighting".into(),
             rows: vec![
-                compare_row("Share of team damage", you.damage_share * 100.0, them.damage_share * 100.0, true, false),
-                compare_row("Kill participation", you.kill_participation * 100.0, them.kill_participation * 100.0, true, false),
+                compare_row(
+                    "Share of team damage",
+                    you.damage_share * 100.0,
+                    them.damage_share * 100.0,
+                    true,
+                    false,
+                ),
+                compare_row(
+                    "Kill participation",
+                    you.kill_participation * 100.0,
+                    them.kill_participation * 100.0,
+                    true,
+                    false,
+                ),
                 compare_row("KDA ratio", you.kda, them.kda, false, false),
                 compare_row("Deaths", you.deaths, them.deaths, false, true),
             ],
@@ -377,15 +462,37 @@ fn compare_groups(you: &Averages, them: &Averages) -> Vec<CompareGroup> {
         CompareGroup {
             title: "Vision".into(),
             rows: vec![
-                compare_row("Vision score per minute", you.vision_min, them.vision_min, false, false),
-                compare_row("Control wards bought", you.control_wards, them.control_wards, false, false),
+                compare_row(
+                    "Vision score per minute",
+                    you.vision_min,
+                    them.vision_min,
+                    false,
+                    false,
+                ),
+                compare_row(
+                    "Control wards bought",
+                    you.control_wards,
+                    them.control_wards,
+                    false,
+                    false,
+                ),
             ],
         },
     ]
 }
 
-fn compare_row(label: &str, you: f64, them: f64, percent_value: bool, lower_better: bool) -> CompareRow {
-    let ahead = if lower_better { you <= them } else { you >= them };
+fn compare_row(
+    label: &str,
+    you: f64,
+    them: f64,
+    percent_value: bool,
+    lower_better: bool,
+) -> CompareRow {
+    let ahead = if lower_better {
+        you <= them
+    } else {
+        you >= them
+    };
     let diff = if them.abs() < 0.0001 {
         0.0
     } else {
@@ -422,7 +529,12 @@ fn format_compare_value(label: &str, value: f64, percent_value: bool) -> String 
         }
     } else if label.contains("Gold") {
         format!("{value:.0}")
-    } else if label.contains("Vision") || label.contains("CS per") || label.contains("KDA") || label.contains("Deaths") || label.contains("wards") {
+    } else if label.contains("Vision")
+        || label.contains("CS per")
+        || label.contains("KDA")
+        || label.contains("Deaths")
+        || label.contains("wards")
+    {
         format!("{value:.1}")
     } else {
         format!("{value:.0}")
@@ -505,7 +617,11 @@ fn start_notes(you: &Averages, them: &Averages) -> Vec<StartNote> {
 fn recent_game(game: &GameRecord) -> RecentGame {
     RecentGame {
         champion: game.champion.clone(),
-        result: if game.won { "Win".into() } else { "Loss".into() },
+        result: if game.won {
+            "Win".into()
+        } else {
+            "Loss".into()
+        },
         won: game.won,
         kda: format!("{} / {} / {}", game.kills, game.deaths, game.assists),
         cs_per_min: format_one(per_min(game.cs as f64, game.duration_secs)),
@@ -516,7 +632,12 @@ fn recent_game(game: &GameRecord) -> RecentGame {
     }
 }
 
-fn change_notes(sample: &[GameRecord], recent: &Averages, previous: &Averages, chall: &Averages) -> Vec<ChangeNote> {
+fn change_notes(
+    sample: &[GameRecord],
+    recent: &Averages,
+    previous: &Averages,
+    chall: &Averages,
+) -> Vec<ChangeNote> {
     let mut notes = Vec::new();
     if recent.vision_min + 0.01 < previous.vision_min || previous.games == 0 {
         notes.push(ChangeNote {
@@ -538,10 +659,7 @@ fn change_notes(sample: &[GameRecord], recent: &Averages, previous: &Averages, c
                     recent.deaths, chall.deaths
                 )
             } else {
-                format!(
-                    "{:.1} deaths a game over your last 10.",
-                    recent.deaths
-                )
+                format!("{:.1} deaths a game over your last 10.", recent.deaths)
             },
         });
     }
@@ -554,10 +672,7 @@ fn change_notes(sample: &[GameRecord], recent: &Averages, previous: &Averages, c
                 recent.cs_min, chall.cs_min
             )
         } else {
-            format!(
-                "{:.1} CS a minute over the latest games.",
-                recent.cs_min
-            )
+            format!("{:.1} CS a minute over the latest games.", recent.cs_min)
         },
     });
     if let Some(best) = strongest_pick(sample) {
@@ -589,7 +704,10 @@ fn strongest_pick(sample: &[GameRecord]) -> Option<ChangeNote> {
 
 fn gold_chart(game: &GameRecord) -> GoldLeadChart {
     let points = if game.gold_lead.is_empty() {
-        vec![ChartPoint { minute: 0.0, value: 0.0 }]
+        vec![ChartPoint {
+            minute: 0.0,
+            value: 0.0,
+        }]
     } else {
         game.gold_lead.clone()
     };
@@ -606,7 +724,11 @@ fn gold_chart(game: &GameRecord) -> GoldLeadChart {
             value: value_at(&points, *minute).unwrap_or(0.0),
         })
         .collect();
-    GoldLeadChart { points, deaths, y_max }
+    GoldLeadChart {
+        points,
+        deaths,
+        y_max,
+    }
 }
 
 fn key_moments(game: &GameRecord) -> Vec<KeyMoment> {
@@ -635,8 +757,16 @@ fn key_moments(game: &GameRecord) -> Vec<KeyMoment> {
     if moments.is_empty() {
         moments.push(KeyMoment {
             time: format_duration(game.duration_secs),
-            tone: if game.won { "good".into() } else { "bad".into() },
-            text: if game.won { "Game won".into() } else { "Game lost".into() },
+            tone: if game.won {
+                "good".into()
+            } else {
+                "bad".into()
+            },
+            text: if game.won {
+                "Game won".into()
+            } else {
+                "Game lost".into()
+            },
         });
     }
     moments
@@ -702,7 +832,11 @@ fn delta_points(delta: f64) -> String {
 }
 
 fn trend_delta(delta: f64, one_decimal: bool, range: u32) -> String {
-    let window = if range == 10 { "your last 10" } else { "your last 10" };
+    let window = if range <= 10 {
+        "your last 10".to_string()
+    } else {
+        format!("your last {range}")
+    };
     let amount = if one_decimal {
         format!("{:.1}", delta.abs())
     } else {
@@ -757,5 +891,87 @@ fn played_label(ended_at_ms: i64) -> String {
         "Yesterday".into()
     } else {
         dt.format("%b %-d").to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_game(index: usize) -> GameRecord {
+        let older = index >= 20;
+        GameRecord {
+            match_id: format!("NA1_{index}"),
+            champion: if older {
+                "Orianna".into()
+            } else {
+                "Ahri".into()
+            },
+            opponent: "Syndra".into(),
+            role: "Mid lane".into(),
+            queue: "Ranked Solo/Duo".into(),
+            won: !older,
+            kills: if older { 2 } else { 8 },
+            deaths: if older { 8 } else { 3 },
+            assists: if older { 4 } else { 11 },
+            cs: if older { 140 } else { 241 },
+            gold: if older { 9000 } else { 13470 },
+            vision: if older { 10 } else { 22 },
+            damage_share: 0.25,
+            kill_participation: 0.6,
+            control_wards: 2,
+            cs_at_10: Some(if older { 55 } else { 78 }),
+            duration_secs: 1800,
+            ended_at_ms: 1_800_000_000_000 - (index as i64) * 3_600_000,
+            items: vec![],
+            gold_lead: vec![ChartPoint {
+                minute: 0.0,
+                value: 0.0,
+            }],
+            death_minutes: vec![],
+            cs_curve: vec![],
+            wards_before_deaths: vec![],
+            first_kill_minute: None,
+            dragon_fight: None,
+        }
+    }
+
+    fn sample_games(count: usize) -> Vec<GameRecord> {
+        (0..count).map(sample_game).collect()
+    }
+
+    #[test]
+    fn last_20_and_last_50_differ_when_more_than_20_games_exist() {
+        let games = sample_games(50);
+        let last20 = trends_view(&games, &[], 20);
+        let last50 = trends_view(&games, &[], 50);
+
+        assert_eq!(last20.range, 20);
+        assert_eq!(last50.range, 50);
+        assert_eq!(last20.title, "Your last 20 games");
+        assert_eq!(last50.title, "Your last 50 games");
+        assert_eq!(last20.games.len(), 20);
+        assert_eq!(last50.games.len(), 50);
+        assert_eq!(last20.subtitle, "20 wins, 0 losses.");
+        assert_eq!(last50.subtitle, "20 wins, 30 losses.");
+        assert_ne!(last20.cards[0].value, last50.cards[0].value);
+        assert_ne!(last20.cards[0].series, last50.cards[0].series);
+        assert_eq!(last20.cards[0].series.len(), 20);
+        assert_eq!(last50.cards[0].series.len(), 50);
+        assert_ne!(last20.cards[1].value, last50.cards[1].value);
+    }
+
+    #[test]
+    fn last_20_and_last_50_share_the_loaded_games_when_only_20_exist() {
+        let games = sample_games(20);
+        let last20 = trends_view(&games, &[], 20);
+        let last50 = trends_view(&games, &[], 50);
+
+        assert_eq!(last20.games.len(), 20);
+        assert_eq!(last50.games.len(), 20);
+        assert_eq!(last20.cards[0].value, last50.cards[0].value);
+        assert_eq!(last20.subtitle, "20 wins, 0 losses.");
+        assert_eq!(last50.subtitle, "20 wins, 0 losses. 20 games available.");
+        assert_eq!(last50.title, "Your last 50 games");
     }
 }

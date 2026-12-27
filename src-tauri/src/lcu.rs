@@ -4,7 +4,7 @@ use crate::mongo::records_from_match;
 use anyhow::{anyhow, Context, Result};
 use base64::Engine;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fmt;
 use std::fs;
@@ -13,6 +13,7 @@ use std::time::Duration;
 use sysinfo::{ProcessesToUpdate, System};
 
 const MATCH_LIMIT: u32 = 50;
+const MATCH_PAGE: u32 = 20;
 
 #[derive(Clone)]
 pub struct LcuCredentials {
@@ -101,15 +102,14 @@ impl LcuClient {
 
     pub async fn snapshot(&self) -> Result<LcuSnapshot> {
         let player = self.current_player().await?;
-        let phase = self.gameflow_phase().await.unwrap_or_else(|_| "Unknown".into());
+        let phase = self
+            .gameflow_phase()
+            .await
+            .unwrap_or_else(|_| "Unknown".into());
         let champions = self.champion_names().await.unwrap_or_default();
-        let history = self
-            .get_json(&format!(
-                "/lol-match-history/v1/products/lol/{}/matches?begIndex=0&endIndex={MATCH_LIMIT}",
-                player.puuid
-            ))
+        let listed = self
+            .load_recent_match_summaries(&player.puuid, MATCH_LIMIT)
             .await?;
-        let listed = games_from_history(&history);
         let mut games = Vec::new();
         for summary in listed.into_iter().take(MATCH_LIMIT as usize) {
             let game_id = json_u64(&summary, "gameId").unwrap_or(0);
@@ -127,7 +127,8 @@ impl LcuClient {
                 .get_json(&format!("/lol-match-history/v1/game-timelines/{game_id}"))
                 .await
                 .ok();
-            if let Some(record) = record_from_lcu_game(&detail, timeline.as_ref(), &player, &champions)
+            if let Some(record) =
+                record_from_lcu_game(&detail, timeline.as_ref(), &player, &champions)
             {
                 games.push(record);
             }
@@ -138,6 +139,48 @@ impl LcuClient {
             phase,
             games,
         })
+    }
+
+    /// Load up to `limit` recent matches. The League client defaults to 20 games
+    /// per match-history page, so this walks begIndex/endIndex until the limit
+    /// is reached or a short page shows there are no older games.
+    async fn load_recent_match_summaries(&self, puuid: &str, limit: u32) -> Result<Vec<Value>> {
+        let mut listed = Vec::new();
+        let mut seen = HashSet::new();
+        let mut begin = 0u32;
+        while (listed.len() as u32) < limit {
+            let remaining = limit - listed.len() as u32;
+            let page_len = remaining.min(MATCH_PAGE);
+            // endIndex is inclusive on the League client. Asking one index past
+            // the page still returns a full page if a build treats it as exclusive.
+            let end = begin + page_len;
+            let history = self
+                .get_json(&format!(
+                    "/lol-match-history/v1/products/lol/{puuid}/matches?begIndex={begin}&endIndex={end}"
+                ))
+                .await?;
+            let page = games_from_history(&history);
+            if page.is_empty() {
+                break;
+            }
+            let mut added = 0u32;
+            for summary in page {
+                let game_id = json_u64(&summary, "gameId").unwrap_or(0);
+                if game_id == 0 || !seen.insert(game_id) {
+                    continue;
+                }
+                listed.push(summary);
+                added += 1;
+                if added >= page_len || listed.len() as u32 >= limit {
+                    break;
+                }
+            }
+            if added == 0 || added < page_len {
+                break;
+            }
+            begin += page_len;
+        }
+        Ok(listed)
     }
 
     pub async fn gameflow_phase(&self) -> Result<String> {
@@ -389,8 +432,14 @@ pub fn normalize_lcu_game(game: &Value, champions: &HashMap<i32, String>) -> Val
             participants.push(normalize_participant(row, &identities, champions));
         }
     }
-    let duration = game.get("gameDuration").and_then(|value| value.as_i64()).unwrap_or(0);
-    let created = game.get("gameCreation").and_then(|value| value.as_i64()).unwrap_or(0);
+    let duration = game
+        .get("gameDuration")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(0);
+    let created = game
+        .get("gameCreation")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(0);
     let ended = if created > 0 {
         created + duration.saturating_mul(1000)
     } else {
@@ -457,7 +506,9 @@ fn normalize_participant(
         .and_then(|value| value.as_i64())
         .unwrap_or(0) as i32;
     let identity = identities.get(&participant_id);
-    let player = identity.and_then(|value| value.get("player")).unwrap_or(&Value::Null);
+    let player = identity
+        .and_then(|value| value.get("player"))
+        .unwrap_or(&Value::Null);
     let champion_id = row
         .get("championId")
         .and_then(|value| value.as_i64())
@@ -546,7 +597,10 @@ fn lcu_role(lane: &str, role: &str) -> String {
 }
 
 fn games_from_history(history: &Value) -> Vec<Value> {
-    if let Some(games) = history.pointer("/games/games").and_then(|value| value.as_array()) {
+    if let Some(games) = history
+        .pointer("/games/games")
+        .and_then(|value| value.as_array())
+    {
         return games.clone();
     }
     if let Some(games) = history.get("games").and_then(|value| value.as_array()) {
@@ -589,8 +643,7 @@ fn lockfile_candidates() -> Vec<PathBuf> {
         if let Ok(home) = env::var("HOME") {
             paths.push(PathBuf::from(&home).join("Riot Games/League of Legends/lockfile"));
             paths.push(
-                PathBuf::from(home)
-                    .join(".wine/drive_c/Riot Games/League of Legends/lockfile"),
+                PathBuf::from(home).join(".wine/drive_c/Riot Games/League of Legends/lockfile"),
             );
         }
     }
@@ -718,7 +771,8 @@ mod tests {
             region: "North America".into(),
             puuid: "puuid-kowaii".into(),
         };
-        let record = record_from_lcu_game(&game, Some(&timeline), &player, &HashMap::new()).unwrap();
+        let record =
+            record_from_lcu_game(&game, Some(&timeline), &player, &HashMap::new()).unwrap();
         assert_eq!(record.champion, "Ahri");
         assert_eq!(record.opponent, "Syndra");
         assert_eq!(record.role, "Mid lane");
@@ -821,7 +875,10 @@ mod tests {
         let player = client.current_player().await.unwrap();
         assert_eq!(player.riot_id, "grow everyday#NA1");
         assert_eq!(player.region, "North America");
-        assert_eq!(client.known_region().await.as_deref(), Some("North America"));
+        assert_eq!(
+            client.known_region().await.as_deref(),
+            Some("North America")
+        );
         assert!(client.snapshot().await.is_err());
     }
 
@@ -843,6 +900,29 @@ mod tests {
         assert_eq!(snapshot.games.len(), 1);
         assert_eq!(snapshot.games[0].champion, "Ahri");
         assert_eq!(snapshot.games[0].kda_tuple(), (8, 3, 11));
+    }
+
+    #[tokio::test]
+    async fn snapshot_loads_fifty_games_when_history_is_paged() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || serve_paged_history(listener, 50));
+        let client = LcuClient::connect(LcuCredentials {
+            port,
+            protocol: "http".into(),
+            password: "fixture-secret".into(),
+            source: "test".into(),
+        })
+        .unwrap();
+        let snapshot = client.snapshot().await.unwrap();
+        assert_eq!(snapshot.games.len(), 50);
+
+        let last20 = crate::coach::trends_view(&snapshot.games, &[], 20);
+        let last50 = crate::coach::trends_view(&snapshot.games, &[], 50);
+        assert_eq!(last20.games.len(), 20);
+        assert_eq!(last50.games.len(), 50);
+        assert_ne!(last20.subtitle, last50.subtitle);
+        assert_ne!(last20.cards[0].value, last50.cards[0].value);
     }
 
     impl GameRecord {
@@ -887,6 +967,100 @@ mod tests {
             );
             let _ = stream.write_all(response.as_bytes());
         }
+    }
+
+    fn serve_paged_history(listener: TcpListener, total: usize) {
+        for _ in 0..240 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0_u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]);
+            if !request.contains("Basic ") {
+                let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+                continue;
+            }
+            let body = if request.contains("/lol-summoner/v1/current-summoner") {
+                fs::read_to_string(fixture_path("current-summoner.json")).unwrap()
+            } else if request.contains("/riotclient/region-locale") {
+                r#"{"region":"NA","locale":"en_US"}"#.into()
+            } else if request.contains("/lol-gameflow/v1/gameflow-phase") {
+                "\"None\"".into()
+            } else if request.contains("/lol-game-data/assets/v1/champion-summary.json") {
+                fs::read_to_string(fixture_path("champion-summary.json")).unwrap()
+            } else if request.contains("/matches?") {
+                paged_history_body(&request, total)
+            } else if request.contains("/game-timelines/") {
+                fs::read_to_string(fixture_path("timeline.json")).unwrap()
+            } else if request.contains("/lol-match-history/v1/games/") {
+                paged_game_body(&request)
+            } else {
+                "{}".into()
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    }
+
+    fn paged_history_body(request: &str, total: usize) -> String {
+        let begin = query_u32(request, "begIndex") as usize;
+        // The League client commonly returns at most 20 games per page.
+        let end = (begin + 20).min(total);
+        let games: Vec<Value> = (begin..end)
+            .map(|index| paged_game_summary(index))
+            .collect();
+        json!({
+            "accountId": 1001,
+            "games": {
+                "gameCount": games.len(),
+                "gameIndexBegin": begin,
+                "gameIndexEnd": end,
+                "games": games,
+            }
+        })
+        .to_string()
+    }
+
+    fn paged_game_summary(index: usize) -> Value {
+        let mut game = fixture("game.json");
+        let game_id = 1000 + index as u64;
+        game["gameId"] = json!(game_id);
+        game["gameCreation"] = json!(1_798_340_000_000i64 - (index as i64) * 3_600_000);
+        if index >= 20 {
+            game["participants"][0]["stats"]["win"] = json!(false);
+            game["participants"][0]["stats"]["kills"] = json!(2);
+            game["participants"][0]["stats"]["deaths"] = json!(8);
+            game["participants"][0]["stats"]["totalMinionsKilled"] = json!(120);
+            game["participants"][0]["stats"]["goldEarned"] = json!(9000);
+            game["participants"][0]["stats"]["visionScore"] = json!(8);
+        }
+        game
+    }
+
+    fn paged_game_body(request: &str) -> String {
+        let game_id = request
+            .split("/lol-match-history/v1/games/")
+            .nth(1)
+            .and_then(|rest| rest.split(|ch: char| !ch.is_ascii_digit()).next())
+            .and_then(|text| text.parse::<u64>().ok())
+            .unwrap_or(1000);
+        let index = game_id.saturating_sub(1000) as usize;
+        paged_game_summary(index).to_string()
+    }
+
+    fn query_u32(request: &str, key: &str) -> u32 {
+        let needle = format!("{key}=");
+        request
+            .split(&needle)
+            .nth(1)
+            .and_then(|rest| rest.split(|ch: char| !ch.is_ascii_digit()).next())
+            .and_then(|text| text.parse().ok())
+            .unwrap_or(0)
     }
 
     fn serve_identity_without_history(listener: TcpListener) {
