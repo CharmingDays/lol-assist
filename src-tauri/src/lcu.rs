@@ -90,12 +90,17 @@ impl LcuClient {
         self.credentials.port
     }
 
-    pub async fn snapshot(&self) -> Result<LcuSnapshot> {
+    pub async fn current_player(&self) -> Result<LocalPlayer> {
         let summoner = self.get_json("/lol-summoner/v1/current-summoner").await?;
         let player = local_player_from_summoner(&summoner, self.region().await);
-        if player.puuid.is_empty() {
+        if player.puuid.is_empty() || player.riot_id.is_empty() || player.riot_id == "Unknown" {
             return Err(anyhow!("League client did not return the signed-in player"));
         }
+        Ok(player)
+    }
+
+    pub async fn snapshot(&self) -> Result<LcuSnapshot> {
+        let player = self.current_player().await?;
         let phase = self.gameflow_phase().await.unwrap_or_else(|_| "Unknown".into());
         let champions = self.champion_names().await.unwrap_or_default();
         let history = self
@@ -227,6 +232,26 @@ pub async fn snapshot_retrying(client: LcuClient) -> Result<(LcuClient, LcuSnaps
             };
             match fresh.snapshot().await {
                 Ok(snapshot) => Ok((fresh, snapshot)),
+                Err(_) => Err(first_error),
+            }
+        }
+    }
+}
+
+/// Read the signed-in player, and if that local request fails, rediscover the client and retry once.
+pub async fn player_retrying(client: LcuClient) -> Result<(LcuClient, LocalPlayer)> {
+    match client.current_player().await {
+        Ok(player) => Ok((client, player)),
+        Err(first_error) => {
+            let Some(credentials) = discover_client() else {
+                return Err(first_error);
+            };
+            let fresh = match LcuClient::connect(credentials) {
+                Ok(fresh) => fresh,
+                Err(_) => return Err(first_error),
+            };
+            match fresh.current_player().await {
+                Ok(player) => Ok((fresh, player)),
                 Err(_) => Err(first_error),
             }
         }
@@ -773,6 +798,24 @@ mod tests {
     static LOCKFILE_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[tokio::test]
+    async fn signed_in_player_is_read_when_match_history_fails() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || serve_identity_without_history(listener));
+        let client = LcuClient::connect(LcuCredentials {
+            port,
+            protocol: "http".into(),
+            password: "fixture-secret".into(),
+            source: "test".into(),
+        })
+        .unwrap();
+        let player = client.current_player().await.unwrap();
+        assert_eq!(player.riot_id, "grow everyday#NA1");
+        assert_eq!(player.region, "North America");
+        assert!(client.snapshot().await.is_err());
+    }
+
+    #[tokio::test]
     async fn mock_client_loads_signed_in_player_games() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -833,6 +876,38 @@ mod tests {
                 body
             );
             let _ = stream.write_all(response.as_bytes());
+        }
+    }
+
+    fn serve_identity_without_history(listener: TcpListener) {
+        for _ in 0..8 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0_u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]);
+            if request.contains("/lol-summoner/v1/current-summoner") {
+                let body = r#"{"gameName":"grow everyday","tagLine":"NA1","puuid":"puuid-local"}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            } else if request.contains("/riotclient/region-locale") {
+                let body = r#"{"region":"NA","locale":"en_US"}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            } else {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
         }
     }
 
