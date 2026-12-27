@@ -2097,6 +2097,9 @@ name = "lol-api"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
+ "futures",
+ "mongodb",
  "percent-encoding",
  "reqwest 0.12.28",
  "serde",

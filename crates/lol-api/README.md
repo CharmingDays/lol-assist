@@ -47,6 +47,27 @@ Useful methods:
 
 `RiotClient` remains available for lower-level calls. `LolApi` still combines LCU and Riot for the desktop app.
 
+## Local rank data
+
+`local-rank-data` crawls comparison matches for players in the signed-in player's ranked solo queue rank.
+
+```bash
+cargo run --manifest-path crates/lol-api/Cargo.toml --bin local-rank-data -- watch
+cargo run --manifest-path crates/lol-api/Cargo.toml --bin local-rank-data -- run --players 8 --matches 3
+```
+
+The watch loop polls the League client. When a new account signs in, the PUUID changes and the crawl runs. Rank comes from Riot league entries for that PUUID, with LCU ranked stats as a fallback. Same-rank players are loaded through `RiotApi`. Matches already stored in MongoDB are reused.
+
+Stored in database `lol_coaching` only:
+
+- `rank_players`
+- `rank_matches` — Match-V5 plus `gameVersion`, `patch`, and `currentPatch`
+- `rank_timelines`
+- `rank_runs`
+- `rank_meta` — current patch
+
+Needs `RIOT_API` or `RIOT_API_KEY`, `MONGODB_URI`, and the League client signed in. The Discord database is never used.
+
 ### Command line
 
 From the repo root:

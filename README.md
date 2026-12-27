@@ -56,6 +56,7 @@ Used LCU endpoints:
 - `GET /lol-match-history/v1/games/{gameId}`
 - `GET /lol-match-history/v1/game-timelines/{gameId}`
 - `GET /lol-gameflow/v1/gameflow-phase`
+- `GET /lol-ranked/v1/current-ranked-stats`
 - `GET /lol-game-data/assets/v1/champion-summary.json`
 
 ### Riot Games API
@@ -71,6 +72,10 @@ cargo run --manifest-path crates/lol-api/Cargo.toml --bin riot-api -- lookup --r
 cargo run --manifest-path crates/lol-api/Cargo.toml --bin riot-api -- player-matches --riot-id "Kowaii#NA1" --details --timelines --count 5
 ```
 
+### Local rank data
+
+`local-rank-data` identifies the signed-in player from the League client, determines that player's ranked solo queue rank, and crawls matches from other players in the same rank through the Riot API wrapper. A watch loop reruns the crawl when a new account signs in. Results go to MongoDB database `lol_coaching` in `rank_matches`, `rank_timelines`, `rank_players`, `rank_runs`, and `rank_meta`. Each match stores its own `gameVersion` and `patch`, and `rank_meta` records the current patch.
+
 Used Riot endpoints:
 
 - `GET /riot/account/v1/accounts/by-riot-id/{gameName}/{tagLine}`
@@ -79,6 +84,9 @@ Used Riot endpoints:
 - `GET /lol/summoner/v4/summoners/{summonerId}`
 - `GET /lol/league/v4/entries/by-puuid/{puuid}`
 - `GET /lol/league/v4/entries/by-summoner/{summonerId}`
+- `GET /lol/league/v4/entries/{queue}/{tier}/{division}`
+- `GET /lol/league/v4/masterleagues/by-queue/{queue}`
+- `GET /lol/league/v4/grandmasterleagues/by-queue/{queue}`
 - `GET /lol/league/v4/challengerleagues/by-queue/{queue}`
 - `GET /lol/match/v5/matches/by-puuid/{puuid}/ids`
 - `GET /lol/match/v5/matches/{matchId}`

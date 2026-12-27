@@ -93,6 +93,35 @@ impl RiotApi {
         self.client.challenger_league(queue).await
     }
 
+    pub async fn grandmaster_league(&self, queue: &str) -> Result<LeagueListDto> {
+        self.client.grandmaster_league(queue).await
+    }
+
+    pub async fn master_league(&self, queue: &str) -> Result<LeagueListDto> {
+        self.client.master_league(queue).await
+    }
+
+    pub async fn league_entries(
+        &self,
+        queue: &str,
+        tier: &str,
+        division: &str,
+        page: u32,
+    ) -> Result<Vec<LeagueEntryDto>> {
+        self.client
+            .league_entries(queue, tier, division, page)
+            .await
+    }
+
+    pub async fn apex_league(&self, queue: &str, tier: &str) -> Result<LeagueListDto> {
+        match tier.to_ascii_uppercase().as_str() {
+            "CHALLENGER" => self.challenger_league(queue).await,
+            "GRANDMASTER" => self.grandmaster_league(queue).await,
+            "MASTER" => self.master_league(queue).await,
+            other => Err(ApiError::message(format!("{other} is not an apex tier"))),
+        }
+    }
+
     pub async fn match_ids(&self, puuid: &str, query: &MatchQuery) -> Result<Vec<String>> {
         self.client.match_ids(puuid, query).await
     }

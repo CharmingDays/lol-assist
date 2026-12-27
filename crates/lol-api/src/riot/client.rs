@@ -153,6 +153,39 @@ impl RiotClient {
         .await
     }
 
+    pub async fn grandmaster_league(&self, queue: &str) -> Result<LeagueListDto> {
+        self.get_platform(&format!(
+            "/lol/league/v4/grandmasterleagues/by-queue/{}",
+            encode(queue)
+        ))
+        .await
+    }
+
+    pub async fn master_league(&self, queue: &str) -> Result<LeagueListDto> {
+        self.get_platform(&format!(
+            "/lol/league/v4/masterleagues/by-queue/{}",
+            encode(queue)
+        ))
+        .await
+    }
+
+    pub async fn league_entries(
+        &self,
+        queue: &str,
+        tier: &str,
+        division: &str,
+        page: u32,
+    ) -> Result<Vec<LeagueEntryDto>> {
+        self.get_platform(&format!(
+            "/lol/league/v4/entries/{}/{}/{}?page={}",
+            encode(queue),
+            encode(tier),
+            encode(division),
+            page.max(1)
+        ))
+        .await
+    }
+
     pub async fn match_ids(&self, puuid: &str, query: &MatchQuery) -> Result<Vec<String>> {
         let mut path = format!(
             "/lol/match/v5/matches/by-puuid/{}/ids?start={}&count={}",

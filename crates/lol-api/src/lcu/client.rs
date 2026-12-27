@@ -160,6 +160,12 @@ impl LcuClient {
         self.get("/lol-gameflow/v1/gameflow-phase").await
     }
 
+    pub async fn current_ranked_stats(&self) -> Result<Value> {
+        self.transport
+            .get_json("/lol-ranked/v1/current-ranked-stats")
+            .await
+    }
+
     pub async fn local_identity(&self) -> Result<LocalPlayerIdentity> {
         let summoner = self.current_summoner().await?;
         let locale = self.region_locale().await.unwrap_or_default();

@@ -15,10 +15,17 @@ serde_json = "1"
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+mongodb = "3.11.0"
+futures = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [[bin]]
 name = "riot-api"
 path = "src/bin/riot_api.rs"
+
+[[bin]]
+name = "local-rank-data"
+path = "src/bin/local_rank_data.rs"
 
 [dev-dependencies]
 pretty_assertions = "1"
