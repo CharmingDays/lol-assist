@@ -1,10 +1,11 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::env;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AppConfig {
     pub riot_id: String,
     pub region: String,
@@ -19,6 +20,35 @@ pub struct AppConfig {
     pub player_timelines_collection: String,
     pub update_token: Option<String>,
     pub config_path: Option<PathBuf>,
+}
+
+impl fmt::Debug for AppConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppConfig")
+            .field("riot_id", &self.riot_id)
+            .field("region", &self.region)
+            .field("puuid", &self.puuid)
+            .field("rank_tier", &self.rank_tier)
+            .field("current_patch", &self.current_patch)
+            .field(
+                "mongodb_uri",
+                &self.mongodb_uri.as_ref().map(|_| "[redacted]"),
+            )
+            .field("mongodb_database", &self.mongodb_database)
+            .field("matches_collection", &self.matches_collection)
+            .field("timelines_collection", &self.timelines_collection)
+            .field("player_matches_collection", &self.player_matches_collection)
+            .field(
+                "player_timelines_collection",
+                &self.player_timelines_collection,
+            )
+            .field(
+                "update_token",
+                &self.update_token.as_ref().map(|_| "[redacted]"),
+            )
+            .field("config_path", &self.config_path)
+            .finish()
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -44,7 +74,6 @@ struct PlayerSection {
 
 #[derive(Debug, Default, Deserialize)]
 struct MongoSection {
-    uri: Option<String>,
     database: Option<String>,
     matches_collection: Option<String>,
     timelines_collection: Option<String>,
@@ -87,6 +116,7 @@ impl AppConfig {
             }
         }
         apply_env(&mut config);
+        apply_mongo_settings(&mut config);
         config
     }
 
@@ -146,9 +176,6 @@ fn apply_file(config: &mut AppConfig, file: FileConfig) {
         config.current_patch = nonempty(player.current_patch);
     }
     if let Some(mongo) = file.mongodb {
-        if let Some(uri) = nonempty(mongo.uri) {
-            config.mongodb_uri = Some(uri);
-        }
         if let Some(database) = nonempty(mongo.database) {
             config.mongodb_database = database;
         }
@@ -170,17 +197,17 @@ fn apply_file(config: &mut AppConfig, file: FileConfig) {
     }
 }
 
+fn apply_mongo_settings(config: &mut AppConfig) {
+    let settings = lol_api::mongo_settings();
+    if let Some(uri) = settings.uri {
+        config.mongodb_uri = Some(uri);
+    }
+    if let Some(database) = settings.database {
+        config.mongodb_database = database;
+    }
+}
+
 fn apply_env(config: &mut AppConfig) {
-    if let Ok(uri) = env::var("MONGODB_URI") {
-        if !uri.trim().is_empty() {
-            config.mongodb_uri = Some(uri);
-        }
-    }
-    if let Ok(database) = env::var("MONGODB_DATABASE") {
-        if !database.trim().is_empty() {
-            config.mongodb_database = database;
-        }
-    }
     if let Ok(riot_id) = env::var("LOL_RIOT_ID") {
         if !riot_id.trim().is_empty() {
             config.riot_id = riot_id;
@@ -222,4 +249,125 @@ fn nonempty(value: Option<String>) -> Option<String> {
             Some(trimmed)
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn loads_mongodb_uri_from_env_file_and_ignores_config_toml() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = temp_dir();
+        let env_path = dir.join(".env");
+        let config_path = dir.join("config.toml");
+        fs::write(
+            &env_path,
+            "MONGODB_URI=mongodb://coach:secret-pass@127.0.0.1:27017\nMONGODB_DATABASE=lol_coaching\n",
+        )
+        .unwrap();
+        fs::write(
+            &config_path,
+            "[mongodb]\nuri = \"mongodb://toml-user:toml-pass@127.0.0.1:27017\"\ndatabase = \"from_toml\"\nmatches_collection = \"custom_matches\"\n",
+        )
+        .unwrap();
+
+        let previous = snapshot_env();
+        unsafe {
+            env::set_var("LOL_ASSIST_ENV", &env_path);
+            env::set_var("LOL_ASSIST_CONFIG", &config_path);
+            env::remove_var("MONGODB_URI");
+            env::remove_var("MONGODB_DATABASE");
+        }
+
+        let config = AppConfig::load();
+        restore_env(previous);
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(config.mongodb_configured());
+        assert!(config
+            .mongodb_uri
+            .as_deref()
+            .is_some_and(|uri| uri.contains("@127.0.0.1:27017") && !uri.contains("toml-user")));
+        assert_eq!(config.mongodb_database, "lol_coaching");
+        assert_eq!(config.matches_collection, "custom_matches");
+        let rendered = format!("{config:?}");
+        assert!(!rendered.contains("secret-pass"));
+        assert!(!rendered.contains("toml-pass"));
+    }
+
+    #[test]
+    fn config_toml_uri_alone_does_not_configure_mongodb() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = temp_dir();
+        let env_path = dir.join("missing.env");
+        let config_path = dir.join("config.toml");
+        fs::write(
+            &config_path,
+            "[mongodb]\nuri = \"mongodb://toml-user:toml-pass@127.0.0.1:27017\"\ndatabase = \"lol_coaching\"\n",
+        )
+        .unwrap();
+
+        let previous = snapshot_env();
+        unsafe {
+            env::set_var("LOL_ASSIST_ENV", &env_path);
+            env::set_var("LOL_ASSIST_CONFIG", &config_path);
+            env::remove_var("MONGODB_URI");
+            env::remove_var("MONGODB_DATABASE");
+        }
+
+        let config = AppConfig::load();
+        restore_env(previous);
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(!config.mongodb_configured());
+        assert_eq!(config.mongodb_database, "lol_coaching");
+    }
+
+    struct EnvSnapshot {
+        assist_env: Option<std::ffi::OsString>,
+        assist_config: Option<std::ffi::OsString>,
+        uri: Option<std::ffi::OsString>,
+        database: Option<std::ffi::OsString>,
+    }
+
+    fn snapshot_env() -> EnvSnapshot {
+        EnvSnapshot {
+            assist_env: env::var_os("LOL_ASSIST_ENV"),
+            assist_config: env::var_os("LOL_ASSIST_CONFIG"),
+            uri: env::var_os("MONGODB_URI"),
+            database: env::var_os("MONGODB_DATABASE"),
+        }
+    }
+
+    fn restore_env(previous: EnvSnapshot) {
+        restore("LOL_ASSIST_ENV", previous.assist_env);
+        restore("LOL_ASSIST_CONFIG", previous.assist_config);
+        restore("MONGODB_URI", previous.uri);
+        restore("MONGODB_DATABASE", previous.database);
+    }
+
+    fn restore(name: &str, previous: Option<std::ffi::OsString>) {
+        unsafe {
+            match previous {
+                Some(value) => env::set_var(name, value),
+                None => env::remove_var(name),
+            }
+        }
+    }
+
+    fn temp_dir() -> PathBuf {
+        let dir = env::temp_dir().join(format!(
+            "lol-assist-config-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 }

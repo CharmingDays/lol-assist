@@ -85,12 +85,22 @@ impl LcuClient {
         Ok(Self { http, credentials })
     }
 
-    pub async fn snapshot(&self) -> Result<LcuSnapshot> {
+    #[cfg(test)]
+    pub fn port(&self) -> u16 {
+        self.credentials.port
+    }
+
+    pub async fn current_player(&self) -> Result<LocalPlayer> {
         let summoner = self.get_json("/lol-summoner/v1/current-summoner").await?;
         let player = local_player_from_summoner(&summoner, self.region().await);
-        if player.puuid.is_empty() {
+        if player.puuid.is_empty() || player.riot_id.is_empty() || player.riot_id == "Unknown" {
             return Err(anyhow!("League client did not return the signed-in player"));
         }
+        Ok(player)
+    }
+
+    pub async fn snapshot(&self) -> Result<LcuSnapshot> {
+        let player = self.current_player().await?;
         let phase = self.gameflow_phase().await.unwrap_or_else(|_| "Unknown".into());
         let champions = self.champion_names().await.unwrap_or_default();
         let history = self
@@ -157,6 +167,15 @@ impl LcuClient {
             .to_vec())
     }
 
+    pub async fn known_region(&self) -> Option<String> {
+        let region = self.region().await;
+        if region == "Unknown region" {
+            None
+        } else {
+            Some(region)
+        }
+    }
+
     async fn region(&self) -> String {
         if let Ok(value) = self.get_json("/riotclient/region-locale").await {
             if let Some(region) = value.get("region").and_then(|item| item.as_str()) {
@@ -205,6 +224,80 @@ impl LcuClient {
             .json::<Value>()
             .await
             .map_err(|_| anyhow!("League client returned data that could not be read"))
+    }
+}
+
+/// Load a snapshot, and if the local request fails, read the League client again and retry once.
+pub async fn snapshot_retrying(client: LcuClient) -> Result<(LcuClient, LcuSnapshot)> {
+    match client.snapshot().await {
+        Ok(snapshot) => Ok((client, snapshot)),
+        Err(first_error) => {
+            let Some(credentials) = discover_client() else {
+                return Err(first_error);
+            };
+            let fresh = match LcuClient::connect(credentials) {
+                Ok(fresh) => fresh,
+                Err(_) => return Err(first_error),
+            };
+            match fresh.snapshot().await {
+                Ok(snapshot) => Ok((fresh, snapshot)),
+                Err(_) => Err(first_error),
+            }
+        }
+    }
+}
+
+/// Read the signed-in player, and if that local request fails, rediscover the client and retry once.
+pub async fn player_retrying(client: LcuClient) -> Result<(LcuClient, LocalPlayer)> {
+    match client.current_player().await {
+        Ok(player) => Ok((client, player)),
+        Err(first_error) => {
+            let Some(credentials) = discover_client() else {
+                return Err(first_error);
+            };
+            let fresh = match LcuClient::connect(credentials) {
+                Ok(fresh) => fresh,
+                Err(_) => return Err(first_error),
+            };
+            match fresh.current_player().await {
+                Ok(player) => Ok((fresh, player)),
+                Err(_) => Err(first_error),
+            }
+        }
+    }
+}
+
+/// Ask the cached client for the gameflow phase. If that local request fails, rediscover and retry.
+pub async fn phase_retrying(cached: Option<LcuClient>) -> Result<Option<(LcuClient, String)>> {
+    if let Some(client) = cached {
+        if let Ok(phase) = client.gameflow_phase().await {
+            return Ok(Some((client, phase)));
+        }
+    }
+    let Some(credentials) = discover_client() else {
+        return Ok(None);
+    };
+    let client = LcuClient::connect(credentials)?;
+    let phase = client.gameflow_phase().await?;
+    Ok(Some((client, phase)))
+}
+
+pub async fn asset_retrying(cached: LcuClient, path: &str) -> Result<(LcuClient, Vec<u8>)> {
+    match cached.asset_bytes(path).await {
+        Ok(bytes) => Ok((cached, bytes)),
+        Err(first_error) => {
+            let Some(credentials) = discover_client() else {
+                return Err(first_error);
+            };
+            let fresh = match LcuClient::connect(credentials) {
+                Ok(fresh) => fresh,
+                Err(_) => return Err(first_error),
+            };
+            match fresh.asset_bytes(path).await {
+                Ok(bytes) => Ok((fresh, bytes)),
+                Err(_) => Err(first_error),
+            }
+        }
     }
 }
 
@@ -645,6 +738,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_request_rediscovers_the_current_lockfile_and_retries() {
+        let _guard = LOCKFILE_ENV.lock().unwrap();
+        let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for stream in dead_listener.incoming() {
+                drop(stream);
+            }
+        });
+        let dead_client = LcuClient::connect(LcuCredentials {
+            port: dead_port,
+            protocol: "http".into(),
+            password: "fixture-secret".into(),
+            source: "test".into(),
+        })
+        .unwrap();
+        let failed = dead_client.snapshot().await.unwrap_err().to_string();
+        assert!(failed.contains(&dead_port.to_string()));
+        assert!(!failed.contains("fixture-secret"));
+
+        let live = TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_port = live.local_addr().unwrap().port();
+        thread::spawn(move || serve_fixtures(live));
+        let lockfile = std::env::temp_dir().join(format!(
+            "lol-assist-lockfile-{}-{}",
+            std::process::id(),
+            live_port
+        ));
+        fs::write(
+            &lockfile,
+            format!("LeagueClient:1:{live_port}:fixture-secret:http"),
+        )
+        .unwrap();
+        unsafe {
+            env::set_var("LOL_ASSIST_LCU_LOCKFILE", &lockfile);
+        }
+
+        let retry_client = LcuClient::connect(LcuCredentials {
+            port: dead_port,
+            protocol: "http".into(),
+            password: "fixture-secret".into(),
+            source: "test".into(),
+        })
+        .unwrap();
+        let (fresh, snapshot) = snapshot_retrying(retry_client).await.unwrap();
+        assert_eq!(fresh.port(), live_port);
+        assert_eq!(snapshot.player.riot_id, "Kowaii#NA1");
+        assert_eq!(snapshot.games.len(), 1);
+
+        let dead_again = LcuClient::connect(LcuCredentials {
+            port: dead_port,
+            protocol: "http".into(),
+            password: "fixture-secret".into(),
+            source: "test".into(),
+        })
+        .unwrap();
+        let (fresh, phase) = phase_retrying(Some(dead_again)).await.unwrap().unwrap();
+        assert_eq!(fresh.port(), live_port);
+        assert_eq!(phase, "None");
+
+        unsafe {
+            env::remove_var("LOL_ASSIST_LCU_LOCKFILE");
+        }
+        let _ = fs::remove_file(lockfile);
+    }
+
+    static LOCKFILE_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[tokio::test]
+    async fn signed_in_player_is_read_when_match_history_fails() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || serve_identity_without_history(listener));
+        let client = LcuClient::connect(LcuCredentials {
+            port,
+            protocol: "http".into(),
+            password: "fixture-secret".into(),
+            source: "test".into(),
+        })
+        .unwrap();
+        let player = client.current_player().await.unwrap();
+        assert_eq!(player.riot_id, "grow everyday#NA1");
+        assert_eq!(player.region, "North America");
+        assert_eq!(client.known_region().await.as_deref(), Some("North America"));
+        assert!(client.snapshot().await.is_err());
+    }
+
+    #[tokio::test]
     async fn mock_client_loads_signed_in_player_games() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -705,6 +886,38 @@ mod tests {
                 body
             );
             let _ = stream.write_all(response.as_bytes());
+        }
+    }
+
+    fn serve_identity_without_history(listener: TcpListener) {
+        for _ in 0..8 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0_u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]);
+            if request.contains("/lol-summoner/v1/current-summoner") {
+                let body = r#"{"gameName":"grow everyday","tagLine":"NA1","puuid":"puuid-local"}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            } else if request.contains("/riotclient/region-locale") {
+                let body = r#"{"region":"NA","locale":"en_US"}"#;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+            } else {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
         }
     }
 

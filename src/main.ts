@@ -27,6 +27,7 @@ let dismissedVersion = "";
 let downloadReceived = 0;
 let downloadTotal: number | null = null;
 let lastPhase = "";
+let clientCheckFailed = false;
 let reloadBusy = false;
 const iconCache = new Map<string, string>();
 
@@ -72,17 +73,34 @@ async function reloadDashboard() {
 
 async function watchClient() {
   if (reloadBusy) return;
+  const unavailable = !dashboard || dashboard.status.source !== "lcu";
   try {
     const phase = await invoke<string>("client_phase");
     const becameAvailable = lastPhase === "ClientNotRunning" && phase !== "ClientNotRunning";
     const gameEnded = isLivePhase(lastPhase) && !isLivePhase(phase);
+    const recovered = clientCheckFailed && phase !== "ClientNotRunning";
+    clientCheckFailed = false;
     lastPhase = phase;
-    if (becameAvailable || gameEnded || (!dashboard && phase !== "ClientNotRunning")) {
+    if (
+      becameAvailable ||
+      gameEnded ||
+      recovered ||
+      (unavailable && phase !== "ClientNotRunning")
+    ) {
       reloadBusy = true;
       await reloadDashboard();
     }
   } catch {
+    clientCheckFailed = true;
     lastPhase = "ClientNotRunning";
+    if (unavailable) {
+      reloadBusy = true;
+      try {
+        await reloadDashboard();
+      } catch {
+        // The unavailable screen stays until the next automatic check.
+      }
+    }
   } finally {
     reloadBusy = false;
   }
@@ -125,7 +143,7 @@ function titlebar(label: string) {
   return `
     <header class="titlebar" data-tauri-drag-region>
       <div class="title-left" data-tauri-drag-region>
-        <span class="app-name">LoL Coaching</span>
+        <span class="app-name">LoL Assist</span>
       </div>
       <div class="title-right">
         ${updateChip()}
@@ -521,7 +539,7 @@ function updatePreviewName() {
 
 function previewDashboard(): Dashboard {
   return {
-    player: { riotId: "League client not running", region: "North America" },
+    player: { riotId: "Summoner#NA1", region: "North America" },
     status: {
       source: "lcu-unavailable",
       sourceLabel: "League client not running",
@@ -531,7 +549,7 @@ function previewDashboard(): Dashboard {
       playerMatches: 0,
       configPath: null,
       detail:
-        "League client is not running. Open League of Legends on this PC and sign in. LoL Coaching reads your finished games from the local client.",
+        "League client is not running. Open League of Legends on this PC and sign in. LoL Assist reads your finished games from the local client.",
     },
     lastGame: {
       champion: "",
@@ -657,7 +675,7 @@ function updateSurface() {
         <div class="update-copy">
           <div class="update-kicker">Ready to restart</div>
           <h2>Version ${escapeHtml(pendingUpdate?.version ?? "")} is installed</h2>
-          <p>Restart LoL Coaching to open the new version. Your games stay on this PC.</p>
+          <p>Restart LoL Assist to open the new version. Your games stay on this PC.</p>
         </div>
         <div class="update-actions">
           <button class="update-install" id="restart-update">Restart now</button>

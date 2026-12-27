@@ -28,12 +28,12 @@ pub async fn connect(config: &AppConfig) -> Result<mongodb::Database> {
         .context("MongoDB URI is not configured")?;
     let client = tokio::time::timeout(Duration::from_secs(4), Client::with_uri_str(uri))
         .await
-        .context("MongoDB connection timed out")?
-        .context("MongoDB connection failed")?;
+        .map_err(|_| anyhow::anyhow!("MongoDB connection timed out"))?
+        .map_err(|_| anyhow::anyhow!("MongoDB connection failed"))?;
     tokio::time::timeout(Duration::from_secs(4), client.list_database_names())
         .await
-        .context("MongoDB ping timed out")?
-        .context("MongoDB ping failed")?;
+        .map_err(|_| anyhow::anyhow!("MongoDB ping timed out"))?
+        .map_err(|_| anyhow::anyhow!("MongoDB ping failed"))?;
     Ok(client.database(&config.mongodb_database))
 }
 
@@ -441,4 +441,23 @@ fn json_f64(value: &Value, keys: &[&str]) -> Option<f64> {
 pub(crate) fn bson_to_json(doc: Document) -> Value {
     let bson = Bson::Document(doc);
     bson.into_relaxed_extjson()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn connection_errors_redact_credentials() {
+        let uri = "not-a-mongo-uri://coach:secret-pass@127.0.0.1:27017";
+        let config = AppConfig {
+            mongodb_uri: Some(uri.into()),
+            ..AppConfig::default()
+        };
+        let err = connect(&config).await.expect_err("invalid URI should fail");
+        let text = format!("{err:#}");
+        assert!(!text.contains("secret-pass"));
+        assert!(!text.contains(uri));
+        assert!(!text.contains("mongodb://coach"));
+    }
 }

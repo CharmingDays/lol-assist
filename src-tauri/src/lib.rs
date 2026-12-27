@@ -16,7 +16,10 @@ pub mod store;
 use base64::Engine;
 use champions::champion_id;
 use config::AppConfig;
-use lcu::{discover_client, phase_is_in_game, phase_is_post_game, LcuClient};
+use lcu::{
+    asset_retrying, discover_client, phase_is_in_game, phase_is_post_game, phase_retrying,
+    player_retrying, snapshot_retrying, LcuClient,
+};
 use models::{
     ChartPoint, CsChart, Dashboard, DataStatus, GameRecord, GoldLeadChart, LastGameReview,
     PlayerIdentity, TrendsView, VersusView,
@@ -94,18 +97,17 @@ async fn client_phase(state: State<'_, AppState>) -> Result<String, String> {
         let cache = state.cache.lock().map_err(|err| err.to_string())?;
         cache.as_ref().and_then(|session| session.lcu.clone())
     };
-    if let Some(client) = client {
-        return client
-            .gameflow_phase()
-            .await
-            .map_err(|err| err.to_string());
-    }
-    match discover_client().and_then(|credentials| LcuClient::connect(credentials).ok()) {
-        Some(client) => client
-            .gameflow_phase()
-            .await
-            .map_err(|err| err.to_string()),
-        None => Ok("ClientNotRunning".into()),
+    match phase_retrying(client).await {
+        Ok(Some((fresh, phase))) => {
+            if let Ok(mut cache) = state.cache.lock() {
+                if let Some(session) = cache.as_mut() {
+                    session.lcu = Some(fresh);
+                }
+            }
+            Ok(phase)
+        }
+        Ok(None) => Ok("ClientNotRunning".into()),
+        Err(err) => Err(err.to_string()),
     }
 }
 
@@ -122,8 +124,15 @@ async fn asset_data_url(
     .ok_or_else(|| "League client is not connected".to_string())?;
 
     let paths = asset_paths(&kind, &key);
+    let mut client = client;
     for path in paths {
-        if let Ok(bytes) = client.asset_bytes(&path).await {
+        if let Ok((fresh, bytes)) = asset_retrying(client.clone(), &path).await {
+            client = fresh.clone();
+            if let Ok(mut cache) = state.cache.lock() {
+                if let Some(session) = cache.as_mut() {
+                    session.lcu = Some(fresh);
+                }
+            }
             if bytes.is_empty() {
                 continue;
             }
@@ -151,7 +160,7 @@ async fn build_session(config: &AppConfig) -> SessionCache {
                 config,
                 "League client not running",
                 "lcu-unavailable",
-                "League client is not running. Open League of Legends on this PC and sign in. LoL Coaching reads your finished games from the local client.",
+                "League client is not running. Open League of Legends on this PC and sign in. LoL Assist reads your finished games from the local client.",
                 config_path,
                 false,
                 false,
@@ -186,26 +195,42 @@ async fn build_session(config: &AppConfig) -> SessionCache {
         }
     };
 
-    let snapshot = match client.snapshot().await {
-        Ok(snapshot) => snapshot,
+    let (client, snapshot) = match snapshot_retrying(client).await {
+        Ok(loaded) => loaded,
         Err(err) => {
-            return SessionCache {
-                dashboard: unavailable_dashboard(
-                    config,
-                    "League client unavailable",
-                    "lcu-unavailable",
-                    &format!(
-                        "League client is running, but your games could not be read ({err}). Sign in to the client and try again."
-                    ),
-                    config_path,
-                    true,
-                    false,
-                    0,
-                    0,
+            let mut dashboard = unavailable_dashboard(
+                config,
+                "League client unavailable",
+                "lcu-unavailable",
+                &format!(
+                    "League client is running, but your games could not be read ({err}). Sign in to the client and try again."
                 ),
+                config_path,
+                true,
+                false,
+                0,
+                0,
+            );
+            let mut lcu = None;
+            if let Some(credentials) = discover_client() {
+                if let Ok(fresh) = LcuClient::connect(credentials) {
+                    if let Ok((fresh, player)) = player_retrying(fresh.clone()).await {
+                        dashboard = dashboard.with_player(PlayerIdentity {
+                            riot_id: player.riot_id,
+                            region: player.region,
+                        });
+                        lcu = Some(fresh);
+                    } else if let Some(region) = fresh.known_region().await {
+                        dashboard = dashboard.with_player(fallback_player(Some(region)));
+                        lcu = Some(fresh);
+                    }
+                }
+            }
+            return SessionCache {
+                dashboard,
                 player_games: Vec::new(),
                 challenger_games: Vec::new(),
-                lcu: Some(client),
+                lcu,
             };
         }
     };
@@ -357,20 +382,13 @@ fn unavailable_dashboard(
     source: &str,
     detail: &str,
     config_path: Option<String>,
-    client_connected: bool,
+    _client_connected: bool,
     mongodb_connected: bool,
     challenger_matches: usize,
     player_matches: usize,
 ) -> Dashboard {
     Dashboard {
-        player: PlayerIdentity {
-            riot_id: if client_connected {
-                config.riot_id.clone()
-            } else {
-                "League client not running".into()
-            },
-            region: config.region.clone(),
-        },
+        player: fallback_player(None),
         status: DataStatus {
             source: source.into(),
             source_label: label.into(),
@@ -384,6 +402,15 @@ fn unavailable_dashboard(
         last_game: empty_last_game(),
         trends: empty_trends(20),
         versus: empty_versus("Ahri", "Mid lane", "Last 9 games"),
+    }
+}
+
+fn fallback_player(region: Option<String>) -> PlayerIdentity {
+    PlayerIdentity {
+        riot_id: "Summoner#NA1".into(),
+        region: region
+            .filter(|value| !value.is_empty() && value != "Unknown region")
+            .unwrap_or_else(|| "North America".into()),
     }
 }
 
@@ -556,7 +583,7 @@ pub fn run() {
             asset_data_url
         ])
         .run(tauri::generate_context!())
-        .expect("error while running LoL Coaching");
+        .expect("error while running LoL Assist");
 }
 
 #[cfg(test)]
@@ -581,5 +608,34 @@ mod tests {
         assert_ne!(dashboard.status.source_label, "Example data");
         assert!(dashboard.last_game.kda.is_empty());
         assert!(dashboard.trends.games.is_empty());
+        assert_ne!(dashboard.player.riot_id, "Kowaii#NA1");
+        assert_eq!(dashboard.player.riot_id, "Summoner#NA1");
+        assert_eq!(dashboard.player.region, "North America");
+    }
+
+    #[test]
+    fn connected_unavailable_dashboard_does_not_use_demo_player() {
+        let config = AppConfig::default();
+        let dashboard = unavailable_dashboard(
+            &config,
+            "League client unavailable",
+            "lcu-unavailable",
+            "League client is running, but your games could not be read.",
+            None,
+            true,
+            false,
+            0,
+            0,
+        );
+        assert_ne!(dashboard.player.riot_id, config.riot_id);
+        assert_eq!(dashboard.player.riot_id, "Summoner#NA1");
+        assert_eq!(dashboard.player.region, "North America");
+    }
+
+    #[test]
+    fn fallback_player_keeps_a_known_region() {
+        let player = fallback_player(Some("EU West".into()));
+        assert_eq!(player.riot_id, "Summoner#NA1");
+        assert_eq!(player.region, "EU West");
     }
 }

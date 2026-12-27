@@ -8,7 +8,7 @@ async fn main() -> Result<()> {
     let apply = std::env::args().any(|arg| arg == "--apply");
     let config = AppConfig::load();
     if !config.mongodb_configured() {
-        bail!("Set MONGODB_URI or mongodb.uri in config.toml. Do not commit the URI.");
+        bail!("Set MONGODB_URI in a local .env file or the environment. Do not commit the URI.");
     }
     if config.mongodb_database != "lol_coaching" {
         eprintln!(
