@@ -235,12 +235,11 @@ img { display: block; }
   position: relative;
   width: 100%;
   aspect-ratio: 1;
-  border-radius: 10px;
   overflow: hidden;
   border: 1px solid #1c2a24;
-  background: #102018;
+  background: #000;
 }
-.minimap-svg { width: 100%; height: 100%; display: block; }
+.minimap-img { width: 100%; height: 100%; display: block; object-fit: fill; }
 .map-marker {
   position: absolute;
   width: 10px;

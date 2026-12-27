@@ -249,4 +249,4 @@ Upload the installer, the `.sig` file, and `latest.json` to the GitHub Release. 
 - `docs/match-data.md` — how stored matches are organized for patch-aware comparisons
 - `crates/lol-api/` — shared LCU client, Riot Games API client, and local rank-data crawler
 - `config.example.toml` — local config template
-- `public/` — champion, item, and splash images used by the example screens
+- `public/` — champion, item, splash, and Summoner's Rift minimap images used by the screens

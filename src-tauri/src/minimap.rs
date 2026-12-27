@@ -7,8 +7,9 @@ pub const SR_MIN_Y: f64 = -120.0;
 pub const SR_MAX_X: f64 = 14870.0;
 pub const SR_MAX_Y: f64 = 14980.0;
 
-/// Convert a timeline position onto the minimap as percentages.
+/// Convert a timeline position onto Data Dragon `map11.png` as percentages.
 /// Game Y grows toward the top of the Rift; the minimap Y grows downward.
+/// The official image is square, including the black corners outside the Rift.
 pub fn map_to_minimap(x: f64, y: f64) -> (f64, f64) {
     let width = SR_MAX_X - SR_MIN_X;
     let height = SR_MAX_Y - SR_MIN_Y;
@@ -233,5 +234,16 @@ mod tests {
         let (expected_x, expected_y) = map_to_minimap(7005.0, 6937.0);
         assert!((map.markers[0].map_x - expected_x).abs() < 0.001);
         assert!((map.markers[0].map_y - expected_y).abs() < 0.001);
+    }
+
+    #[test]
+    fn bundled_minimap_is_the_official_square_png() {
+        let path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../public/maps/map11.png");
+        let bytes = std::fs::read(&path).expect("official minimap should be bundled with the app");
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+        assert_eq!((width, height), (512, 512));
     }
 }
