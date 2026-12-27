@@ -417,7 +417,12 @@ function settingsPanel(data: Dashboard) {
 }
 
 function bindWindowControls() {
-  const win = getCurrentWindow();
+  let win: ReturnType<typeof getCurrentWindow>;
+  try {
+    win = getCurrentWindow();
+  } catch {
+    return;
+  }
   document.querySelectorAll<HTMLButtonElement>("[data-win]").forEach((button) => {
     button.onclick = async () => {
       const action = button.dataset.win;
@@ -698,7 +703,7 @@ function updateSurface() {
         <div class="update-copy">
           <div class="update-kicker">Update available</div>
           <h2>Version ${escapeHtml(pendingUpdate.version)} is ready</h2>
-          <p>A signed release is on GitHub Releases for CharmingDays/lol-assist. Install it to keep this window current.${pendingUpdate.currentVersion ? ` You are on ${escapeHtml(pendingUpdate.currentVersion)}.` : ""}</p>
+          <p>Signed release from GitHub Releases for CharmingDays/lol-assist.${pendingUpdate.currentVersion ? ` You are on ${escapeHtml(pendingUpdate.currentVersion)}.` : ""}</p>
         </div>
         <div class="update-actions">
           <button class="update-install" id="notice-install" ${updateBusy ? "disabled" : ""}>Install update</button>
