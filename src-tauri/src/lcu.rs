@@ -167,6 +167,15 @@ impl LcuClient {
             .to_vec())
     }
 
+    pub async fn known_region(&self) -> Option<String> {
+        let region = self.region().await;
+        if region == "Unknown region" {
+            None
+        } else {
+            Some(region)
+        }
+    }
+
     async fn region(&self) -> String {
         if let Ok(value) = self.get_json("/riotclient/region-locale").await {
             if let Some(region) = value.get("region").and_then(|item| item.as_str()) {
@@ -812,6 +821,7 @@ mod tests {
         let player = client.current_player().await.unwrap();
         assert_eq!(player.riot_id, "grow everyday#NA1");
         assert_eq!(player.region, "North America");
+        assert_eq!(client.known_region().await.as_deref(), Some("North America"));
         assert!(client.snapshot().await.is_err());
     }
 

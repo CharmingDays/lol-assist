@@ -214,11 +214,14 @@ async fn build_session(config: &AppConfig) -> SessionCache {
             let mut lcu = None;
             if let Some(credentials) = discover_client() {
                 if let Ok(fresh) = LcuClient::connect(credentials) {
-                    if let Ok((fresh, player)) = player_retrying(fresh).await {
+                    if let Ok((fresh, player)) = player_retrying(fresh.clone()).await {
                         dashboard = dashboard.with_player(PlayerIdentity {
                             riot_id: player.riot_id,
                             region: player.region,
                         });
+                        lcu = Some(fresh);
+                    } else if let Some(region) = fresh.known_region().await {
+                        dashboard = dashboard.with_player(fallback_player(Some(region)));
                         lcu = Some(fresh);
                     }
                 }
@@ -379,24 +382,13 @@ fn unavailable_dashboard(
     source: &str,
     detail: &str,
     config_path: Option<String>,
-    client_connected: bool,
+    _client_connected: bool,
     mongodb_connected: bool,
     challenger_matches: usize,
     player_matches: usize,
 ) -> Dashboard {
     Dashboard {
-        player: PlayerIdentity {
-            riot_id: if client_connected {
-                "Signed-in player unavailable".into()
-            } else {
-                "League client not running".into()
-            },
-            region: if client_connected {
-                "Region unavailable".into()
-            } else {
-                String::new()
-            },
-        },
+        player: fallback_player(None),
         status: DataStatus {
             source: source.into(),
             source_label: label.into(),
@@ -410,6 +402,15 @@ fn unavailable_dashboard(
         last_game: empty_last_game(),
         trends: empty_trends(20),
         versus: empty_versus("Ahri", "Mid lane", "Last 9 games"),
+    }
+}
+
+fn fallback_player(region: Option<String>) -> PlayerIdentity {
+    PlayerIdentity {
+        riot_id: "Summoner#NA1".into(),
+        region: region
+            .filter(|value| !value.is_empty() && value != "Unknown region")
+            .unwrap_or_else(|| "North America".into()),
     }
 }
 
@@ -608,8 +609,8 @@ mod tests {
         assert!(dashboard.last_game.kda.is_empty());
         assert!(dashboard.trends.games.is_empty());
         assert_ne!(dashboard.player.riot_id, "Kowaii#NA1");
-        assert_ne!(dashboard.player.region, "North America");
-        assert_eq!(dashboard.player.riot_id, "League client not running");
+        assert_eq!(dashboard.player.riot_id, "Summoner#NA1");
+        assert_eq!(dashboard.player.region, "North America");
     }
 
     #[test]
@@ -627,7 +628,14 @@ mod tests {
             0,
         );
         assert_ne!(dashboard.player.riot_id, config.riot_id);
-        assert_ne!(dashboard.player.region, config.region);
-        assert_eq!(dashboard.player.riot_id, "Signed-in player unavailable");
+        assert_eq!(dashboard.player.riot_id, "Summoner#NA1");
+        assert_eq!(dashboard.player.region, "North America");
+    }
+
+    #[test]
+    fn fallback_player_keeps_a_known_region() {
+        let player = fallback_player(Some("EU West".into()));
+        assert_eq!(player.riot_id, "Summoner#NA1");
+        assert_eq!(player.region, "EU West");
     }
 }

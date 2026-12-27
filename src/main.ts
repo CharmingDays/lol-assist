@@ -539,7 +539,7 @@ function updatePreviewName() {
 
 function previewDashboard(): Dashboard {
   return {
-    player: { riotId: "League client not running", region: "North America" },
+    player: { riotId: "Summoner#NA1", region: "North America" },
     status: {
       source: "lcu-unavailable",
       sourceLabel: "League client not running",
