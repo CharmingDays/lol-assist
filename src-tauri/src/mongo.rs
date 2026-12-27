@@ -1,10 +1,11 @@
+use crate::compare::ComparisonMeta;
 use crate::config::AppConfig;
 use crate::format::{queue_label, role_title};
 use crate::models::{ChartPoint, GameRecord};
+use crate::store;
 use anyhow::{Context, Result};
-use futures::TryStreamExt;
-use mongodb::bson::{doc, Bson, Document};
-use mongodb::{Client, Collection};
+use mongodb::bson::{Bson, Document};
+use mongodb::Client;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -12,9 +13,15 @@ use std::time::Duration;
 pub struct LoadedData {
     pub player_games: Vec<GameRecord>,
     pub challenger_games: Vec<GameRecord>,
+    pub same_rank_games: Vec<GameRecord>,
+    pub meta: ComparisonMeta,
 }
 
-pub async fn load(config: &AppConfig) -> Result<LoadedData> {
+pub async fn connect_for_organize(config: &AppConfig) -> Result<mongodb::Database> {
+    connect(config).await
+}
+
+pub async fn connect(config: &AppConfig) -> Result<mongodb::Database> {
     let uri = config
         .mongodb_uri
         .as_ref()
@@ -27,108 +34,21 @@ pub async fn load(config: &AppConfig) -> Result<LoadedData> {
         .await
         .context("MongoDB ping timed out")?
         .context("MongoDB ping failed")?;
+    Ok(client.database(&config.mongodb_database))
+}
 
-    let db = client.database(&config.mongodb_database);
-    let names = db.list_collection_names().await.unwrap_or_default();
-
-    let matches_name = pick_collection(
-        &names,
-        &config.matches_collection,
-        &["matches", "match_details", "challenger_matches", "MatchDetails"],
-    );
-    let timelines_name = pick_collection(
-        &names,
-        &config.timelines_collection,
-        &["timelines", "match_timelines", "MatchTimelines"],
-    );
-    let player_matches_name = pick_collection(
-        &names,
-        &config.player_matches_collection,
-        &["player_matches", "user_matches", "my_matches"],
-    );
-    let player_timelines_name = pick_collection(
-        &names,
-        &config.player_timelines_collection,
-        &["player_timelines", "user_timelines"],
-    );
-
-    let challenger_matches = read_docs(&db.collection::<Document>(&matches_name), 400).await?;
-    let challenger_timelines = if names.iter().any(|name| name == &timelines_name) {
-        read_docs(&db.collection::<Document>(&timelines_name), 400).await?
-    } else {
-        Vec::new()
-    };
-    let timeline_map = index_timelines(&challenger_timelines);
-
-    let mut challenger_games = Vec::new();
-    for doc in &challenger_matches {
-        challenger_games.extend(records_from_match(doc, &timeline_map, None, None));
-    }
-
-    let mut player_games = Vec::new();
-    if names.iter().any(|name| name == &player_matches_name) {
-        let player_matches = read_docs(&db.collection::<Document>(&player_matches_name), 80).await?;
-        let player_timelines = if names.iter().any(|name| name == &player_timelines_name) {
-            read_docs(&db.collection::<Document>(&player_timelines_name), 80).await?
-        } else {
-            Vec::new()
-        };
-        let player_timeline_map = index_timelines(&player_timelines);
-        for doc in &player_matches {
-            player_games.extend(records_from_match(
-                doc,
-                &player_timeline_map,
-                Some(&config.riot_id),
-                config.puuid.as_deref(),
-            ));
-        }
-    }
-
-    if player_games.is_empty() {
-        for doc in &challenger_matches {
-            player_games.extend(records_from_match(
-                doc,
-                &timeline_map,
-                Some(&config.riot_id),
-                config.puuid.as_deref(),
-            ));
-        }
-    }
-
-    player_games.sort_by(|a, b| b.ended_at_ms.cmp(&a.ended_at_ms));
-    challenger_games.sort_by(|a, b| b.ended_at_ms.cmp(&a.ended_at_ms));
+pub async fn load(config: &AppConfig) -> Result<LoadedData> {
+    let db = connect(config).await?;
+    let bundle = store::load_app_data(&db, config).await?;
     Ok(LoadedData {
-        player_games,
-        challenger_games,
+        player_games: bundle.player_games,
+        challenger_games: bundle.challenger_games,
+        same_rank_games: bundle.same_rank_games,
+        meta: bundle.meta,
     })
 }
 
-async fn read_docs(collection: &Collection<Document>, limit: i64) -> Result<Vec<Value>> {
-    let mut cursor = collection
-        .find(doc! {})
-        .sort(doc! { "info.gameEndTimestamp": -1, "gameEndTimestamp": -1 })
-        .limit(limit)
-        .await?;
-    let mut out = Vec::new();
-    while let Some(doc) = cursor.try_next().await? {
-        out.push(bson_to_json(doc));
-    }
-    Ok(out)
-}
-
-fn pick_collection(existing: &[String], preferred: &str, alternatives: &[&str]) -> String {
-    if existing.iter().any(|name| name == preferred) {
-        return preferred.to_string();
-    }
-    for name in alternatives {
-        if existing.iter().any(|existing| existing == name) {
-            return (*name).to_string();
-        }
-    }
-    preferred.to_string()
-}
-
-fn index_timelines(docs: &[Value]) -> HashMap<String, Value> {
+pub(crate) fn index_timelines(docs: &[Value]) -> HashMap<String, Value> {
     let mut map = HashMap::new();
     for doc in docs {
         if let Some(id) = match_id(doc) {
@@ -138,7 +58,7 @@ fn index_timelines(docs: &[Value]) -> HashMap<String, Value> {
     map
 }
 
-fn records_from_match(
+pub(crate) fn records_from_match(
     doc: &Value,
     timelines: &HashMap<String, Value>,
     riot_id: Option<&str>,
@@ -156,7 +76,11 @@ fn records_from_match(
     let match_id = match_id(doc).unwrap_or_default();
     let timeline = timelines.get(&match_id);
     let duration = json_i32(info, &["gameDuration"]).unwrap_or(0);
-    let duration_secs = if duration > 10000 { duration / 1000 } else { duration };
+    let duration_secs = if duration > 10000 {
+        duration / 1000
+    } else {
+        duration
+    };
     let ended = json_i64(info, &["gameEndTimestamp", "gameCreation"]).unwrap_or(0);
     let queue_id = json_i32(info, &["queueId"]).unwrap_or(0);
     let queue = queue_label(queue_id, "");
@@ -177,7 +101,8 @@ fn records_from_match(
         let role = json_str(participant, &["teamPosition", "individualPosition", "role"])
             .unwrap_or_else(|| "MIDDLE".into());
         let team_id = json_i32(participant, &["teamId"]).unwrap_or(0);
-        let opponent = opposing_laner(&participants, team_id, &role).unwrap_or_else(|| "opponent".into());
+        let opponent =
+            opposing_laner(&participants, team_id, &role).unwrap_or_else(|| "opponent".into());
         let kills = json_i32(participant, &["kills"]).unwrap_or(0);
         let deaths = json_i32(participant, &["deaths"]).unwrap_or(0);
         let assists = json_i32(participant, &["assists"]).unwrap_or(0);
@@ -205,8 +130,15 @@ fn records_from_match(
             .collect();
         let participant_id = json_i32(participant, &["participantId"]).unwrap_or(0);
         let opponent_id = opposing_laner_id(&participants, team_id, &role);
-        let (gold_lead, death_minutes, cs_curve, cs_at_10, wards_before_deaths, first_kill, control_wards) =
-            timeline_stats(timeline, participant_id, opponent_id);
+        let (
+            gold_lead,
+            death_minutes,
+            cs_curve,
+            cs_at_10,
+            wards_before_deaths,
+            first_kill,
+            control_wards,
+        ) = timeline_stats(timeline, participant_id, opponent_id);
 
         records.push(GameRecord {
             match_id: match_id.clone(),
@@ -214,16 +146,29 @@ fn records_from_match(
             opponent,
             role: role_title(&role),
             queue: queue.clone(),
-            won: participant.get("win").and_then(|value| value.as_bool()).unwrap_or(false),
+            won: participant
+                .get("win")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false),
             kills,
             deaths,
             assists,
             cs,
             gold,
             vision,
-            damage_share: if team_dmg > 0.0 { damage / team_dmg } else { 0.0 },
+            damage_share: if team_dmg > 0.0 {
+                damage / team_dmg
+            } else {
+                0.0
+            },
             kill_participation: kp,
-            control_wards: control_wards.max(json_i32(participant, &["detectorWardsPlaced", "visionWardsBoughtInGame"]).unwrap_or(0)),
+            control_wards: control_wards.max(
+                json_i32(
+                    participant,
+                    &["detectorWardsPlaced", "visionWardsBoughtInGame"],
+                )
+                .unwrap_or(0),
+            ),
             cs_at_10,
             duration_secs,
             ended_at_ms: ended,
@@ -243,27 +188,62 @@ fn timeline_stats(
     timeline: Option<&Value>,
     participant_id: i32,
     opponent_id: Option<i32>,
-) -> (Vec<ChartPoint>, Vec<f64>, Vec<ChartPoint>, Option<i32>, Vec<bool>, Option<f64>, i32) {
+) -> (
+    Vec<ChartPoint>,
+    Vec<f64>,
+    Vec<ChartPoint>,
+    Option<i32>,
+    Vec<bool>,
+    Option<f64>,
+    i32,
+) {
     let Some(timeline) = timeline else {
-        return (Vec::new(), Vec::new(), Vec::new(), None, Vec::new(), None, 0);
+        return (
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            Vec::new(),
+            None,
+            0,
+        );
     };
     let info = timeline.get("info").unwrap_or(timeline);
-    let frames = info.get("frames").and_then(|value| value.as_array()).cloned().unwrap_or_default();
+    let frames = info
+        .get("frames")
+        .and_then(|value| value.as_array())
+        .cloned()
+        .unwrap_or_default();
     let mut gold_lead = Vec::new();
     let mut cs_curve = Vec::new();
     let mut cs_at_10 = None;
     for frame in &frames {
         let minute = json_i64(frame, &["timestamp"]).unwrap_or(0) as f64 / 60000.0;
-        let frames_map = frame.get("participantFrames").cloned().unwrap_or(Value::Null);
+        let frames_map = frame
+            .get("participantFrames")
+            .cloned()
+            .unwrap_or(Value::Null);
         let me = participant_frame(&frames_map, participant_id);
         let opp = opponent_id.and_then(|id| participant_frame(&frames_map, id));
-        let my_gold = me.as_ref().and_then(|row| json_f64(row, &["totalGold"])).unwrap_or(0.0);
-        let opp_gold = opp.as_ref().and_then(|row| json_f64(row, &["totalGold"])).unwrap_or(my_gold);
+        let my_gold = me
+            .as_ref()
+            .and_then(|row| json_f64(row, &["totalGold"]))
+            .unwrap_or(0.0);
+        let opp_gold = opp
+            .as_ref()
+            .and_then(|row| json_f64(row, &["totalGold"]))
+            .unwrap_or(my_gold);
         let cs = me
             .as_ref()
-            .map(|row| json_f64(row, &["minionsKilled"]).unwrap_or(0.0) + json_f64(row, &["jungleMinionsKilled"]).unwrap_or(0.0))
+            .map(|row| {
+                json_f64(row, &["minionsKilled"]).unwrap_or(0.0)
+                    + json_f64(row, &["jungleMinionsKilled"]).unwrap_or(0.0)
+            })
             .unwrap_or(0.0);
-        gold_lead.push(ChartPoint { minute, value: my_gold - opp_gold });
+        gold_lead.push(ChartPoint {
+            minute,
+            value: my_gold - opp_gold,
+        });
         cs_curve.push(ChartPoint { minute, value: cs });
         if cs_at_10.is_none() && minute >= 10.0 {
             cs_at_10 = Some(cs.round() as i32);
@@ -289,7 +269,9 @@ fn timeline_stats(
                         first_kill = Some(minute);
                     }
                 }
-                if kind == "WARD_PLACED" && json_i32(event, &["creatorId"]).unwrap_or(0) == participant_id {
+                if kind == "WARD_PLACED"
+                    && json_i32(event, &["creatorId"]).unwrap_or(0) == participant_id
+                {
                     ward_times.push(minute);
                     if json_str(event, &["wardType"]).unwrap_or_default() == "CONTROL_WARD" {
                         control_wards += 1;
@@ -300,9 +282,21 @@ fn timeline_stats(
     }
     let wards_before_deaths = deaths
         .iter()
-        .map(|death| ward_times.iter().any(|ward| *ward >= death - 2.0 && *ward <= *death))
+        .map(|death| {
+            ward_times
+                .iter()
+                .any(|ward| *ward >= death - 2.0 && *ward <= *death)
+        })
         .collect();
-    (gold_lead, deaths, cs_curve, cs_at_10, wards_before_deaths, first_kill, control_wards)
+    (
+        gold_lead,
+        deaths,
+        cs_curve,
+        cs_at_10,
+        wards_before_deaths,
+        first_kill,
+        control_wards,
+    )
 }
 
 fn participant_frame(frames: &Value, participant_id: i32) -> Option<Value> {
@@ -335,7 +329,10 @@ fn split_riot_id(riot_id: &str) -> (String, String) {
 
 fn is_mid(participant: &Value) -> bool {
     matches!(
-        json_str(participant, &["teamPosition", "individualPosition"]).unwrap_or_default().to_uppercase().as_str(),
+        json_str(participant, &["teamPosition", "individualPosition"])
+            .unwrap_or_default()
+            .to_uppercase()
+            .as_str(),
         "MIDDLE" | "MID"
     )
 }
@@ -343,7 +340,8 @@ fn is_mid(participant: &Value) -> bool {
 fn opposing_laner(participants: &[Value], team_id: i32, role: &str) -> Option<String> {
     participants.iter().find_map(|participant| {
         let other_team = json_i32(participant, &["teamId"]).unwrap_or(0);
-        let other_role = json_str(participant, &["teamPosition", "individualPosition"]).unwrap_or_default();
+        let other_role =
+            json_str(participant, &["teamPosition", "individualPosition"]).unwrap_or_default();
         if other_team != team_id && role_title(&other_role) == role_title(role) {
             json_str(participant, &["championName"])
         } else {
@@ -355,7 +353,8 @@ fn opposing_laner(participants: &[Value], team_id: i32, role: &str) -> Option<St
 fn opposing_laner_id(participants: &[Value], team_id: i32, role: &str) -> Option<i32> {
     participants.iter().find_map(|participant| {
         let other_team = json_i32(participant, &["teamId"]).unwrap_or(0);
-        let other_role = json_str(participant, &["teamPosition", "individualPosition"]).unwrap_or_default();
+        let other_role =
+            json_str(participant, &["teamPosition", "individualPosition"]).unwrap_or_default();
         if other_team != team_id && role_title(&other_role) == role_title(role) {
             json_i32(participant, &["participantId"])
         } else {
@@ -385,10 +384,7 @@ fn team_kills_map(participants: &[Value]) -> HashMap<i32, i32> {
 }
 
 fn match_id(doc: &Value) -> Option<String> {
-    doc.pointer("/metadata/matchId")
-        .and_then(|value| value.as_str())
-        .map(|value| value.to_string())
-        .or_else(|| json_str(doc, &["matchId", "match_id", "_id"]))
+    crate::organize::match_id(doc)
 }
 
 fn json_str(value: &Value, keys: &[&str]) -> Option<String> {
@@ -442,7 +438,7 @@ fn json_f64(value: &Value, keys: &[&str]) -> Option<f64> {
     None
 }
 
-fn bson_to_json(doc: Document) -> Value {
+pub(crate) fn bson_to_json(doc: Document) -> Value {
     let bson = Bson::Document(doc);
     bson.into_relaxed_extjson()
 }

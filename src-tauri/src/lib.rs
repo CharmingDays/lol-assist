@@ -1,42 +1,63 @@
+pub mod api;
+mod champions;
 mod coach;
-mod config;
+mod compare;
+pub mod config;
+#[cfg(test)]
 mod example;
 mod format;
+mod lcu;
 mod models;
-mod mongo;
+pub mod mongo;
+mod organize;
+mod patch;
+pub mod store;
 
+use base64::Engine;
+use champions::champion_id;
 use config::AppConfig;
-use models::{Dashboard, PlayerIdentity, TrendsView, VersusView};
+use lcu::{discover_client, phase_is_in_game, phase_is_post_game, LcuClient};
+use models::{
+    ChartPoint, CsChart, Dashboard, DataStatus, GameRecord, GoldLeadChart, LastGameReview,
+    PlayerIdentity, TrendsView, VersusView,
+};
 use std::sync::Mutex;
 use tauri::State;
 
 pub struct AppState {
     config: AppConfig,
-    cache: Mutex<Option<Dashboard>>,
+    cache: Mutex<Option<SessionCache>>,
+}
+
+struct SessionCache {
+    dashboard: Dashboard,
+    player_games: Vec<GameRecord>,
+    challenger_games: Vec<GameRecord>,
+    lcu: Option<LcuClient>,
 }
 
 #[tauri::command]
 async fn load_dashboard(state: State<'_, AppState>) -> Result<Dashboard, String> {
-    let dashboard = build_dashboard(&state.config).await;
-    *state.cache.lock().map_err(|err| err.to_string())? = Some(dashboard.clone());
+    let session = build_session(&state.config).await;
+    let dashboard = session.dashboard.clone();
+    *state.cache.lock().map_err(|err| err.to_string())? = Some(session);
     Ok(dashboard)
 }
 
 #[tauri::command]
 async fn load_trends(range: u32, state: State<'_, AppState>) -> Result<TrendsView, String> {
-    if state.config.mongodb_configured() {
-        if let Ok(loaded) = mongo::load(&state.config).await {
-            if !loaded.player_games.is_empty() {
-                return Ok(coach::trends_view(&loaded.player_games, &loaded.challenger_games, range));
-            }
-        }
+    let cache = state.cache.lock().map_err(|err| err.to_string())?;
+    let Some(session) = cache.as_ref() else {
+        return Ok(empty_trends(range));
+    };
+    if session.player_games.is_empty() {
+        return Ok(empty_trends(range));
     }
-    Ok(example::trends(range))
-}
-
-#[tauri::command]
-fn update_auth_token(state: State<'_, AppState>) -> Option<String> {
-    state.config.update_token.clone()
+    Ok(coach::trends_view(
+        &session.player_games,
+        &session.challenger_games,
+        range,
+    ))
 }
 
 #[tauri::command]
@@ -46,84 +67,469 @@ async fn load_versus(
     sample: String,
     state: State<'_, AppState>,
 ) -> Result<VersusView, String> {
-    if state.config.mongodb_configured() {
-        if let Ok(loaded) = mongo::load(&state.config).await {
-            if !loaded.player_games.is_empty() && !loaded.challenger_games.is_empty() {
-                return Ok(coach::versus_view(
-                    &loaded.player_games,
-                    &loaded.challenger_games,
-                    &champion,
-                    &role,
-                    &sample,
-                ));
-            }
-        }
+    let cache = state.cache.lock().map_err(|err| err.to_string())?;
+    let Some(session) = cache.as_ref() else {
+        return Ok(empty_versus(&champion, &role, &sample));
+    };
+    if session.player_games.is_empty() {
+        return Ok(empty_versus(&champion, &role, &sample));
     }
-    Ok(example::versus(&champion, &role, &sample))
+    Ok(coach::versus_view(
+        &session.player_games,
+        &session.challenger_games,
+        &champion,
+        &role,
+        &sample,
+    ))
 }
 
-async fn build_dashboard(config: &AppConfig) -> Dashboard {
-    let mut dashboard = example::dashboard(&config.riot_id, &config.region);
-    dashboard.player = PlayerIdentity {
-        riot_id: config.riot_id.clone(),
-        region: config.region.clone(),
+#[tauri::command]
+fn update_auth_token(state: State<'_, AppState>) -> Option<String> {
+    state.config.update_token.clone()
+}
+
+#[tauri::command]
+async fn client_phase(state: State<'_, AppState>) -> Result<String, String> {
+    let client = {
+        let cache = state.cache.lock().map_err(|err| err.to_string())?;
+        cache.as_ref().and_then(|session| session.lcu.clone())
     };
-    dashboard.status.config_path = config
+    if let Some(client) = client {
+        return client
+            .gameflow_phase()
+            .await
+            .map_err(|err| err.to_string());
+    }
+    match discover_client().and_then(|credentials| LcuClient::connect(credentials).ok()) {
+        Some(client) => client
+            .gameflow_phase()
+            .await
+            .map_err(|err| err.to_string()),
+        None => Ok("ClientNotRunning".into()),
+    }
+}
+
+#[tauri::command]
+async fn asset_data_url(
+    kind: String,
+    key: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let client = {
+        let cache = state.cache.lock().map_err(|err| err.to_string())?;
+        cache.as_ref().and_then(|session| session.lcu.clone())
+    }
+    .ok_or_else(|| "League client is not connected".to_string())?;
+
+    let paths = asset_paths(&kind, &key);
+    for path in paths {
+        if let Ok(bytes) = client.asset_bytes(&path).await {
+            if bytes.is_empty() {
+                continue;
+            }
+            let mime = if path.ends_with(".jpg") || path.ends_with(".jpeg") {
+                "image/jpeg"
+            } else {
+                "image/png"
+            };
+            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+            return Ok(format!("data:{mime};base64,{encoded}"));
+        }
+    }
+    Err("League client asset was not found".into())
+}
+
+async fn build_session(config: &AppConfig) -> SessionCache {
+    let config_path = config
         .config_path
         .as_ref()
         .map(|path| path.display().to_string());
-    dashboard.status.mongodb_configured = config.mongodb_configured();
 
-    if !config.mongodb_configured() {
-        return dashboard;
-    }
+    let Some(credentials) = discover_client() else {
+        return SessionCache {
+            dashboard: unavailable_dashboard(
+                config,
+                "League client not running",
+                "lcu-unavailable",
+                "League client is not running. Open League of Legends on this PC and sign in. LoL Coaching reads your finished games from the local client.",
+                config_path,
+                false,
+                false,
+                0,
+                0,
+            ),
+            player_games: Vec::new(),
+            challenger_games: Vec::new(),
+            lcu: None,
+        };
+    };
 
-    match mongo::load(config).await {
-        Ok(loaded) => {
-            dashboard.status.mongodb_connected = true;
-            dashboard.status.challenger_matches = loaded.challenger_games.len();
-            dashboard.status.player_matches = loaded.player_games.len();
-            if loaded.player_games.is_empty() {
-                dashboard.status.source = "mixed".into();
-                dashboard.status.source_label = "Example player data".into();
-                dashboard.status.detail = format!(
-                    "Connected to MongoDB database {}. Challenger records loaded: {}. Your match history is not stored yet, so the three screens still use labeled example player games.",
-                    config.mongodb_database,
-                    loaded.challenger_games.len()
-                );
-            } else {
-                dashboard.status.source = "mongodb".into();
-                dashboard.status.source_label = "Stored match data".into();
-                dashboard.status.detail = format!(
-                    "Loaded {} of your games and {} Challenger participant records from {}.",
-                    loaded.player_games.len(),
-                    loaded.challenger_games.len(),
-                    config.mongodb_database
-                );
-                if let Some(last) = coach::last_game_review(&loaded.player_games, &loaded.challenger_games) {
-                    dashboard.last_game = last;
-                }
-                dashboard.trends = coach::trends_view(&loaded.player_games, &loaded.challenger_games, 20);
-                dashboard.versus = coach::versus_view(
-                    &loaded.player_games,
-                    &loaded.challenger_games,
-                    "Ahri",
-                    "Mid lane",
-                    "Last 9 games",
-                );
-            }
-        }
+    let client = match LcuClient::connect(credentials) {
+        Ok(client) => client,
         Err(err) => {
-            dashboard.status.mongodb_connected = false;
-            dashboard.status.source = "example".into();
-            dashboard.status.source_label = "Example data".into();
-            dashboard.status.detail = format!(
-                "MongoDB is configured but could not be read ({}). Showing labeled example data so the screens still open.",
-                err
+            return SessionCache {
+                dashboard: unavailable_dashboard(
+                    config,
+                    "League client unavailable",
+                    "lcu-unavailable",
+                    &format!("League client was found but could not be opened ({err})."),
+                    config_path,
+                    false,
+                    false,
+                    0,
+                    0,
+                ),
+                player_games: Vec::new(),
+                challenger_games: Vec::new(),
+                lcu: None,
+            };
+        }
+    };
+
+    let snapshot = match client.snapshot().await {
+        Ok(snapshot) => snapshot,
+        Err(err) => {
+            return SessionCache {
+                dashboard: unavailable_dashboard(
+                    config,
+                    "League client unavailable",
+                    "lcu-unavailable",
+                    &format!(
+                        "League client is running, but your games could not be read ({err}). Sign in to the client and try again."
+                    ),
+                    config_path,
+                    true,
+                    false,
+                    0,
+                    0,
+                ),
+                player_games: Vec::new(),
+                challenger_games: Vec::new(),
+                lcu: Some(client),
+            };
+        }
+    };
+
+    let (challenger_games, mongodb_connected, mongo_detail) = load_challenger(config).await;
+    let player = PlayerIdentity {
+        riot_id: snapshot.player.riot_id.clone(),
+        region: snapshot.player.region.clone(),
+    };
+
+    if snapshot.games.is_empty() {
+        let mut detail = format!(
+            "Signed in as {}. The League client has no finished games to review yet.",
+            snapshot.player.riot_id
+        );
+        if phase_is_in_game(&snapshot.phase) {
+            detail = format!(
+                "Signed in as {}. A game is in progress. Coaching stays on finished games only.",
+                snapshot.player.riot_id
             );
         }
+        if let Some(mongo_detail) = mongo_detail {
+            detail.push(' ');
+            detail.push_str(&mongo_detail);
+        }
+        return SessionCache {
+            dashboard: unavailable_dashboard(
+                config,
+                "Local player",
+                "lcu-empty",
+                &detail,
+                config_path,
+                true,
+                mongodb_connected,
+                challenger_games.len(),
+                0,
+            )
+            .with_player(player),
+            player_games: Vec::new(),
+            challenger_games,
+            lcu: Some(client),
+        };
     }
-    dashboard
+
+    let last = coach::last_game_review(&snapshot.games, &challenger_games)
+        .unwrap_or_else(empty_last_game);
+    let default_champion = snapshot
+        .games
+        .first()
+        .map(|game| game.champion.clone())
+        .unwrap_or_else(|| "Ahri".into());
+    let default_role = snapshot
+        .games
+        .first()
+        .map(|game| game.role.clone())
+        .unwrap_or_else(|| "Mid lane".into());
+
+    let mut detail = format!(
+        "Loaded {} finished games for {} from the League client.",
+        snapshot.games.len(),
+        snapshot.player.riot_id
+    );
+    if phase_is_in_game(&snapshot.phase) && !phase_is_post_game(&snapshot.phase) {
+        detail.push_str(" A game is in progress. This review stays on the last finished game.");
+    } else if phase_is_post_game(&snapshot.phase) {
+        detail.push_str(" The client is on the post-game screen.");
+    }
+    if let Some(mongo_detail) = mongo_detail {
+        detail.push(' ');
+        detail.push_str(&mongo_detail);
+    } else {
+        detail.push_str(&format!(
+            " Challenger comparison uses {} stored participant records from {}.",
+            challenger_games.len(),
+            config.mongodb_database
+        ));
+    }
+
+    let dashboard = Dashboard {
+        player,
+        status: DataStatus {
+            source: "lcu".into(),
+            source_label: "Local player".into(),
+            mongodb_configured: config.mongodb_configured(),
+            mongodb_connected,
+            challenger_matches: challenger_games.len(),
+            player_matches: snapshot.games.len(),
+            config_path,
+            detail,
+        },
+        last_game: last,
+        trends: coach::trends_view(&snapshot.games, &challenger_games, 20),
+        versus: coach::versus_view(
+            &snapshot.games,
+            &challenger_games,
+            &default_champion,
+            &default_role,
+            "Last 9 games",
+        ),
+    };
+
+    SessionCache {
+        dashboard,
+        player_games: snapshot.games,
+        challenger_games,
+        lcu: Some(client),
+    }
+}
+
+async fn load_challenger(config: &AppConfig) -> (Vec<GameRecord>, bool, Option<String>) {
+    if !config.mongodb_configured() {
+        return (
+            Vec::new(),
+            false,
+            Some("MongoDB is not configured, so Challenger comparison is unavailable.".into()),
+        );
+    }
+    match mongo::load(config).await {
+        Ok(loaded) if loaded.challenger_games.is_empty() => {
+            let mut detail = format!(
+                "Connected to MongoDB database {}, but no Challenger matches were found.",
+                config.mongodb_database
+            );
+            detail.push_str(&comparison_note(&loaded));
+            (loaded.challenger_games, true, Some(detail))
+        }
+        Ok(loaded) => {
+            let detail = comparison_note(&loaded);
+            let detail = if detail.trim().is_empty() {
+                None
+            } else {
+                Some(detail.trim().to_string())
+            };
+            (loaded.challenger_games, true, detail)
+        }
+        Err(err) => (
+            Vec::new(),
+            false,
+            Some(format!(
+                "MongoDB could not be read ({err}). Your local games are still shown."
+            )),
+        ),
+    }
+}
+
+fn unavailable_dashboard(
+    config: &AppConfig,
+    label: &str,
+    source: &str,
+    detail: &str,
+    config_path: Option<String>,
+    client_connected: bool,
+    mongodb_connected: bool,
+    challenger_matches: usize,
+    player_matches: usize,
+) -> Dashboard {
+    Dashboard {
+        player: PlayerIdentity {
+            riot_id: if client_connected {
+                config.riot_id.clone()
+            } else {
+                "League client not running".into()
+            },
+            region: config.region.clone(),
+        },
+        status: DataStatus {
+            source: source.into(),
+            source_label: label.into(),
+            mongodb_configured: config.mongodb_configured(),
+            mongodb_connected,
+            challenger_matches,
+            player_matches,
+            config_path,
+            detail: detail.into(),
+        },
+        last_game: empty_last_game(),
+        trends: empty_trends(20),
+        versus: empty_versus("Ahri", "Mid lane", "Last 9 games"),
+    }
+}
+
+trait WithPlayer {
+    fn with_player(self, player: PlayerIdentity) -> Self;
+}
+
+impl WithPlayer for Dashboard {
+    fn with_player(mut self, player: PlayerIdentity) -> Self {
+        self.player = player;
+        self
+    }
+}
+
+fn empty_last_game() -> LastGameReview {
+    LastGameReview {
+        result: String::new(),
+        won: false,
+        champion: String::new(),
+        role: String::new(),
+        opponent: String::new(),
+        queue: String::new(),
+        duration: String::new(),
+        ended_ago: String::new(),
+        kda: String::new(),
+        items: Vec::new(),
+        stats: Vec::new(),
+        summary_title: String::new(),
+        summary_body: String::new(),
+        takeaways: Vec::new(),
+        gold_lead: GoldLeadChart {
+            points: vec![ChartPoint {
+                minute: 0.0,
+                value: 0.0,
+            }],
+            deaths: Vec::new(),
+            y_max: 1000.0,
+        },
+        key_moments: Vec::new(),
+    }
+}
+
+fn empty_trends(range: u32) -> TrendsView {
+    TrendsView {
+        title: format!("Your last {range} games"),
+        subtitle: "No local player games are loaded.".into(),
+        range,
+        cards: Vec::new(),
+        games: Vec::new(),
+        changes: Vec::new(),
+    }
+}
+
+fn empty_versus(champion: &str, role: &str, sample: &str) -> VersusView {
+    VersusView {
+        title: "Versus Challenger".into(),
+        subtitle: "No local player games are loaded.".into(),
+        summary: String::new(),
+        champion: champion.into(),
+        role: role.into(),
+        sample: sample.into(),
+        champions: Vec::new(),
+        roles: vec![
+            "Mid lane".into(),
+            "Top".into(),
+            "Jungle".into(),
+            "Bot".into(),
+            "Support".into(),
+        ],
+        samples: vec![
+            "Last 5 games".into(),
+            "Last 9 games".into(),
+            "Last 20 games".into(),
+        ],
+        groups: Vec::new(),
+        cs_chart: CsChart {
+            you: Vec::new(),
+            challenger: Vec::new(),
+            you_end: 0.0,
+            challenger_end: 0.0,
+            y_max: 100.0,
+        },
+        start_notes: Vec::new(),
+    }
+}
+
+fn asset_paths(kind: &str, key: &str) -> Vec<String> {
+    match kind {
+        "champion" => {
+            let id = champion_id(key).unwrap_or(0);
+            if id <= 0 {
+                Vec::new()
+            } else {
+                vec![format!("/lol-game-data/assets/v1/champion-icons/{id}.png")]
+            }
+        }
+        "splash" => {
+            let id = champion_id(key).unwrap_or(0);
+            if id <= 0 {
+                Vec::new()
+            } else {
+                vec![
+                    format!("/lol-game-data/assets/v1/champion-splashes/{id}/{id}000.jpg"),
+                    format!("/lol-game-data/assets/v1/champion-splashes/uncentered/{id}/{id}000.jpg"),
+                ]
+            }
+        }
+        "item" => {
+            let id = key.parse::<u32>().unwrap_or(0);
+            if id == 0 {
+                Vec::new()
+            } else {
+                vec![
+                    format!("/lol-game-data/assets/v1/item-icons/{id}.png"),
+                    format!("/lol-game-data/assets/v1/items/icons2d/{id}.png"),
+                ]
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn comparison_note(loaded: &mongo::LoadedData) -> String {
+    let mut parts = Vec::new();
+    if let Some(patch) = &loaded.meta.current_patch {
+        parts.push(format!(" Current patch {patch}."));
+    }
+    if loaded.meta.organized {
+        parts.push(" Comparison rows come from organized participant games.".into());
+    }
+    if !loaded.same_rank_games.is_empty() {
+        parts.push(format!(
+            " Same-rank sample: {} games.",
+            loaded.same_rank_games.len()
+        ));
+    }
+    if loaded
+        .meta
+        .challenger_window
+        .as_ref()
+        .map(|window| window.stale)
+        .unwrap_or(false)
+    {
+        parts.push(" Challenger sample is older than the current patch.".into());
+    }
+    parts.concat()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -145,8 +551,35 @@ pub fn run() {
             load_dashboard,
             load_trends,
             load_versus,
-            update_auth_token
+            update_auth_token,
+            client_phase,
+            asset_data_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running LoL Coaching");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_dashboard_does_not_use_example_source() {
+        let config = AppConfig::default();
+        let dashboard = unavailable_dashboard(
+            &config,
+            "League client not running",
+            "lcu-unavailable",
+            "League client is not running.",
+            None,
+            false,
+            false,
+            0,
+            0,
+        );
+        assert_eq!(dashboard.status.source, "lcu-unavailable");
+        assert_ne!(dashboard.status.source_label, "Example data");
+        assert!(dashboard.last_game.kda.is_empty());
+        assert!(dashboard.trends.games.is_empty());
+    }
 }

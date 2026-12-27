@@ -1,0 +1,66 @@
+{
+  "accountId": 1001,
+  "platformId": "NA1",
+  "games": {
+    "gameCount": 1,
+    "gameIndexBegin": 0,
+    "gameIndexEnd": 1,
+    "games": [
+      {
+        "gameId": 555000111,
+        "gameCreation": 1735300000000,
+        "gameDuration": 1845,
+        "gameMode": "CLASSIC",
+        "gameType": "MATCHED_GAME",
+        "mapId": 11,
+        "queueId": 420,
+        "platformId": "NA1",
+        "participantIdentities": [
+          {
+            "participantId": 1,
+            "player": {
+              "puuid": "fixture-puuid-0001",
+              "gameName": "FixturePlayer",
+              "tagLine": "NA1",
+              "summonerName": "FixturePlayer",
+              "platformId": "NA1",
+              "accountId": 1001,
+              "summonerId": 2002
+            }
+          }
+        ],
+        "participants": [
+          {
+            "participantId": 1,
+            "teamId": 100,
+            "championId": 103,
+            "spell1Id": 4,
+            "spell2Id": 14,
+            "timeline": { "lane": "MIDDLE", "role": "SOLO" },
+            "stats": {
+              "win": true,
+              "kills": 8,
+              "deaths": 3,
+              "assists": 11,
+              "goldEarned": 14200,
+              "totalMinionsKilled": 220,
+              "neutralMinionsKilled": 18,
+              "visionScore": 28,
+              "totalDamageDealtToChampions": 24500,
+              "visionWardsBoughtInGame": 3,
+              "item0": 6655,
+              "item1": 3020,
+              "item2": 4645,
+              "item3": 3157,
+              "item4": 3089,
+              "item5": 3135,
+              "item6": 3363,
+              "champLevel": 18
+            }
+          }
+        ],
+        "teams": []
+      }
+    ]
+  }
+}

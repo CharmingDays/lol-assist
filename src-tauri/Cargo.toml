@@ -1,6 +1,6 @@
 [package]
 name = "lol-assist"
-version = "0.1.0"
+version = "0.2.0"
 description = "Personal League of Legends post-game coaching desktop app"
 authors = ["Kowaii"]
 edition = "2021"
@@ -23,6 +23,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 anyhow = "1"
 futures = "0.3"
 tauri-plugin-process = "2.4.0"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+base64 = "0.22"
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+lol-api = { path = "../crates/lol-api" }
 
 [dev-dependencies]
 pretty_assertions = "1"

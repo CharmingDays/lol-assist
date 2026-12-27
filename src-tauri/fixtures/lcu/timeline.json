@@ -1,0 +1,53 @@
+{
+  "frameInterval": 60000,
+  "frames": [
+    {
+      "timestamp": 0,
+      "participantFrames": {
+        "1": { "participantId": 1, "totalGold": 500, "minionsKilled": 0, "jungleMinionsKilled": 0 },
+        "6": { "participantId": 6, "totalGold": 500, "minionsKilled": 0, "jungleMinionsKilled": 0 }
+      },
+      "events": []
+    },
+    {
+      "timestamp": 600000,
+      "participantFrames": {
+        "1": { "participantId": 1, "totalGold": 4100, "minionsKilled": 74, "jungleMinionsKilled": 4 },
+        "6": { "participantId": 6, "totalGold": 3600, "minionsKilled": 68, "jungleMinionsKilled": 2 }
+      },
+      "events": [
+        { "type": "CHAMPION_KILL", "timestamp": 512000, "killerId": 1, "victimId": 6 },
+        { "type": "WARD_PLACED", "timestamp": 540000, "creatorId": 1, "wardType": "YELLOW_TRINKET" }
+      ]
+    },
+    {
+      "timestamp": 900000,
+      "participantFrames": {
+        "1": { "participantId": 1, "totalGold": 6400, "minionsKilled": 118, "jungleMinionsKilled": 8 },
+        "6": { "participantId": 6, "totalGold": 5160, "minionsKilled": 104, "jungleMinionsKilled": 4 }
+      },
+      "events": []
+    },
+    {
+      "timestamp": 1320000,
+      "participantFrames": {
+        "1": { "participantId": 1, "totalGold": 9100, "minionsKilled": 168, "jungleMinionsKilled": 12 },
+        "6": { "participantId": 6, "totalGold": 8580, "minionsKilled": 150, "jungleMinionsKilled": 6 }
+      },
+      "events": [
+        { "type": "CHAMPION_KILL", "timestamp": 1260000, "killerId": 6, "victimId": 1 },
+        { "type": "CHAMPION_KILL", "timestamp": 1390000, "killerId": 6, "victimId": 1 }
+      ]
+    },
+    {
+      "timestamp": 1902000,
+      "participantFrames": {
+        "1": { "participantId": 1, "totalGold": 13470, "minionsKilled": 220, "jungleMinionsKilled": 21 },
+        "6": { "participantId": 6, "totalGold": 12110, "minionsKilled": 198, "jungleMinionsKilled": 12 }
+      },
+      "events": [
+        { "type": "CHAMPION_KILL", "timestamp": 1710000, "killerId": 6, "victimId": 1 }
+      ]
+    }
+  ]
+}
