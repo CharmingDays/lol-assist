@@ -49,11 +49,13 @@ pub struct DedupResult {
 }
 
 pub fn classify_doc(doc: &Value) -> DocKind {
-    if looks_like_timeline(doc) {
-        return DocKind::Timeline;
-    }
+    // Combined collector documents can hold both a nested match and a nested
+    // timeline. Prefer the match so the game is not dropped as a timeline.
     if looks_like_match(doc) {
         return DocKind::Match;
+    }
+    if looks_like_timeline(doc) {
+        return DocKind::Timeline;
     }
     if looks_like_link(doc) {
         return DocKind::Link;
@@ -65,6 +67,58 @@ pub fn classify_doc(doc: &Value) -> DocKind {
 }
 
 pub fn looks_like_match(doc: &Value) -> bool {
+    has_participants(match_payload(doc))
+}
+
+pub fn looks_like_timeline(doc: &Value) -> bool {
+    has_frames(timeline_payload(doc))
+}
+
+/// Riot Match-V5 payload, including documents that store it under `match`.
+pub fn match_payload(doc: &Value) -> &Value {
+    if has_participants(doc) {
+        return doc;
+    }
+    for key in ["match", "matchDetails", "match_details", "game"] {
+        if let Some(inner) = doc.get(key) {
+            if has_participants(inner) {
+                return inner;
+            }
+        }
+    }
+    doc
+}
+
+/// Riot timeline payload, including documents that store it under `timeline`.
+pub fn timeline_payload(doc: &Value) -> &Value {
+    if has_frames(doc) {
+        return doc;
+    }
+    for key in ["timeline", "matchTimeline", "match_timeline"] {
+        if let Some(inner) = doc.get(key) {
+            if has_frames(inner) {
+                return inner;
+            }
+        }
+    }
+    if let Some(inner) = doc.get("match") {
+        if has_frames(inner) {
+            return inner;
+        }
+    }
+    doc
+}
+
+pub fn nested_timeline(doc: &Value) -> Option<Value> {
+    let payload = timeline_payload(doc);
+    if has_frames(payload) {
+        Some(payload.clone())
+    } else {
+        None
+    }
+}
+
+fn has_participants(doc: &Value) -> bool {
     let info = doc.get("info").unwrap_or(doc);
     info.get("participants")
         .and_then(|value| value.as_array())
@@ -72,7 +126,7 @@ pub fn looks_like_match(doc: &Value) -> bool {
         .unwrap_or(false)
 }
 
-pub fn looks_like_timeline(doc: &Value) -> bool {
+fn has_frames(doc: &Value) -> bool {
     let info = doc.get("info").unwrap_or(doc);
     info.get("frames")
         .and_then(|value| value.as_array())
@@ -92,6 +146,12 @@ pub fn looks_like_player(doc: &Value) -> bool {
 }
 
 pub fn match_id(doc: &Value) -> Option<String> {
+    match_id_from(match_payload(doc))
+        .or_else(|| match_id_from(timeline_payload(doc)))
+        .or_else(|| match_id_from(doc))
+}
+
+fn match_id_from(doc: &Value) -> Option<String> {
     doc.pointer("/metadata/matchId")
         .and_then(|value| value.as_str())
         .map(str::to_string)
@@ -113,6 +173,12 @@ pub fn match_id(doc: &Value) -> Option<String> {
 }
 
 pub fn game_version(doc: &Value) -> Option<String> {
+    game_version_from(doc)
+        .or_else(|| game_version_from(match_payload(doc)))
+        .or_else(|| json_str(doc, &["gameVersion", "game_version", "patch"]))
+}
+
+fn game_version_from(doc: &Value) -> Option<String> {
     let info = doc.get("info").unwrap_or(doc);
     json_str(info, &["gameVersion"])
         .or_else(|| json_str(doc, &["gameVersion", "game_version", "patch"]))
@@ -294,10 +360,11 @@ pub fn participant_riot_id(participant: &Value) -> String {
 }
 
 pub fn participants(doc: &Value) -> Vec<Value> {
-    let info = doc.get("info").unwrap_or(doc);
+    let payload = match_payload(doc);
+    let info = payload.get("info").unwrap_or(payload);
     if let Some(rows) = info.get("participants").and_then(|value| value.as_array()) {
         if rows.iter().any(|row| row.get("stats").is_some()) {
-            return merge_lcu_identities(doc, rows);
+            return merge_lcu_identities(payload, rows);
         }
         return rows.clone();
     }
@@ -482,5 +549,66 @@ mod tests {
         let allowed = allowed_puuids("NA1_1", &links, &[]).unwrap();
         assert!(allowed.contains("p1"));
         assert_eq!(allowed.len(), 1);
+    }
+
+    fn nested_collector_doc() -> Value {
+        json!({
+            "matchId": "NA1_KAISA",
+            "match": {
+                "metadata": { "matchId": "NA1_KAISA" },
+                "info": {
+                    "gameVersion": "15.24.1.1",
+                    "gameDuration": 1800,
+                    "gameEndTimestamp": 2000,
+                    "queueId": 420,
+                    "participants": [
+                        {
+                            "puuid": "chall-1",
+                            "championName": "Kaisa",
+                            "teamPosition": "BOTTOM",
+                            "participantId": 1,
+                            "teamId": 100,
+                            "totalMinionsKilled": 210
+                        }
+                    ]
+                }
+            },
+            "timeline": {
+                "metadata": { "matchId": "NA1_KAISA" },
+                "info": {
+                    "frames": [
+                        { "timestamp": 0, "participantFrames": { "1": { "minionsKilled": 0 } } },
+                        { "timestamp": 600000, "participantFrames": { "1": { "minionsKilled": 78 } } }
+                    ]
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn nested_collector_documents_are_matches_with_timelines() {
+        let doc = nested_collector_doc();
+        assert_eq!(classify_doc(&doc), DocKind::Match);
+        assert!(looks_like_match(&doc));
+        assert_eq!(match_id(&doc).as_deref(), Some("NA1_KAISA"));
+        assert_eq!(game_version(&doc).as_deref(), Some("15.24.1.1"));
+        assert_eq!(participants(&doc)[0]["championName"], "Kaisa");
+        assert_eq!(participants(&doc)[0]["teamPosition"], "BOTTOM");
+        let timeline = nested_timeline(&doc).expect("nested timeline");
+        assert_eq!(classify_doc(&timeline), DocKind::Timeline);
+        assert_eq!(match_id(&timeline).as_deref(), Some("NA1_KAISA"));
+    }
+
+    #[test]
+    fn wrapped_timeline_documents_are_timelines() {
+        let doc = json!({
+            "timeline": {
+                "metadata": { "matchId": "NA1_KAISA" },
+                "info": { "frames": [{ "timestamp": 0 }] }
+            }
+        });
+        assert_eq!(classify_doc(&doc), DocKind::Timeline);
+        assert_eq!(match_id(&doc).as_deref(), Some("NA1_KAISA"));
+        assert!(!looks_like_match(&doc));
     }
 }

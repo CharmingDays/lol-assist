@@ -197,7 +197,14 @@ pub fn versus(champion: &str, role: &str, sample: &str) -> VersusView {
     };
 
     VersusView {
-        title: format!("{champion} mid, you and Challenger"),
+        title: format!(
+            "{champion} {}, you and Challenger",
+            if role == "Mid lane" {
+                "mid".to_string()
+            } else {
+                role.to_lowercase()
+            }
+        ),
         subtitle: format!("Your last {you_games} {champion} games beside {chall_games} {champion} games from NA Challenger players."),
         summary: "You are ahead in 2 stats and behind in 7".into(),
         champion: champion.into(),

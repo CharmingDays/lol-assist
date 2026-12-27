@@ -4,8 +4,8 @@ use crate::models::{ChartPoint, GameRecord};
 use crate::mongo::{bson_to_json, index_timelines, records_from_match};
 use crate::organize::{
     allowed_puuids, classify_doc, cohort_of, dedup_by_match_id, game_version, match_id, match_link,
-    participant_puuid, participant_riot_id, participants, patch_of, player_index, tracked_player,
-    DocKind, MatchLink, ParticipantGame, TrackedPlayer,
+    match_payload, nested_timeline, participant_puuid, participant_riot_id, participants, patch_of,
+    player_index, tracked_player, DocKind, MatchLink, ParticipantGame, TrackedPlayer,
 };
 use crate::patch::parse_patch;
 use anyhow::{Context, Result};
@@ -265,6 +265,9 @@ async fn read_snapshot(db: &Database) -> Result<Snapshot> {
     all_matches.extend(peer_deduped.kept.clone());
     let mut all_timelines = deduped_timelines.kept.clone();
     all_timelines.extend(peer_timeline_deduped.kept.clone());
+    all_timelines.extend(harvest_nested_timelines(&deduped_matches.kept));
+    all_timelines.extend(harvest_nested_timelines(&peer_deduped.kept));
+    let all_timelines = dedup_by_match_id(all_timelines).kept;
     let timeline_map = index_timelines(&all_timelines);
 
     let mut participants = flatten_matches(
@@ -338,9 +341,11 @@ fn flatten_matches(
         let patch = patch_of(doc)
             .or_else(|| parse_patch(&version))
             .unwrap_or_default();
-        let queue_id = doc
+        let payload = match_payload(doc);
+        let queue_id = payload
             .pointer("/info/queueId")
             .and_then(|value| value.as_i64())
+            .or_else(|| payload.get("queueId").and_then(|value| value.as_i64()))
             .or_else(|| doc.get("queueId").and_then(|value| value.as_i64()))
             .unwrap_or(0) as i32;
         let cohort = cohort_of(doc, default_cohort);
@@ -760,6 +765,8 @@ fn match_filter(match_id: &str) -> Document {
         "$or": [
             { "matchId": match_id },
             { "metadata.matchId": match_id },
+            { "match.metadata.matchId": match_id },
+            { "timeline.metadata.matchId": match_id },
             { "match_id": match_id }
         ]
     }
@@ -770,4 +777,81 @@ fn first_existing<'a>(existing: &[String], names: &'a [&'a str]) -> Option<&'a s
         .iter()
         .copied()
         .find(|name| existing.iter().any(|value| value == name))
+}
+
+fn harvest_nested_timelines(matches: &[Value]) -> Vec<Value> {
+    matches.iter().filter_map(nested_timeline).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn flatten_reads_nested_collector_kaisa_bot_matches() {
+        let doc = json!({
+            "match": {
+                "metadata": { "matchId": "NA1_KAISA" },
+                "info": {
+                    "gameVersion": "15.24.1.1",
+                    "gameDuration": 1800,
+                    "gameEndTimestamp": 2000,
+                    "queueId": 420,
+                    "participants": [
+                        {
+                            "puuid": "chall-1",
+                            "championName": "Kaisa",
+                            "teamPosition": "BOTTOM",
+                            "participantId": 1,
+                            "teamId": 100,
+                            "kills": 7,
+                            "deaths": 1,
+                            "assists": 5,
+                            "totalMinionsKilled": 230,
+                            "neutralMinionsKilled": 10,
+                            "goldEarned": 13500,
+                            "visionScore": 20,
+                            "totalDamageDealtToChampions": 25000
+                        },
+                        {
+                            "puuid": "opp",
+                            "championName": "Jinx",
+                            "teamPosition": "BOTTOM",
+                            "participantId": 6,
+                            "teamId": 200,
+                            "totalDamageDealtToChampions": 15000
+                        }
+                    ]
+                }
+            },
+            "timeline": {
+                "metadata": { "matchId": "NA1_KAISA" },
+                "info": {
+                    "frames": [
+                        {
+                            "timestamp": 600000,
+                            "participantFrames": {
+                                "1": { "minionsKilled": 80, "jungleMinionsKilled": 4, "totalGold": 4200 },
+                                "6": { "minionsKilled": 70, "jungleMinionsKilled": 1, "totalGold": 3600 }
+                            },
+                            "events": []
+                        }
+                    ]
+                }
+            }
+        });
+        assert_eq!(classify_doc(&doc), DocKind::Match);
+        let timelines = index_timelines(&harvest_nested_timelines(&[doc.clone()]));
+        let rows = flatten_matches(&[doc], &timelines, &[], &[], "challenger");
+        let kaisa = rows
+            .iter()
+            .find(|row| row.record.champion == "Kaisa")
+            .expect("Kaisa row");
+        assert_eq!(kaisa.record.role, "Bot");
+        assert_eq!(kaisa.cohort, "challenger");
+        assert_eq!(kaisa.record.cs_at_10, Some(84));
+        assert_eq!(kaisa.queue_id, 420);
+        assert_eq!(kaisa.patch, "15.24");
+    }
 }

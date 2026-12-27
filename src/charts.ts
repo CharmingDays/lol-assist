@@ -90,9 +90,9 @@ export function csChart(chart: CsChart): string {
       ${[0, 10, 20, 30]
         .map((tick) => `<text x="${x(tick)}" y="${height - 10}" text-anchor="middle" fill="${MUTED}" font-size="11">${tick === 30 ? "30 min" : tick}</text>`)
         .join("")}
-      <path d="${linePath(chart.challenger, x, y)}" fill="none" stroke="${GOLD}" stroke-width="2.3" />
+      ${chart.challenger.length ? `<path d="${linePath(chart.challenger, x, y)}" fill="none" stroke="${GOLD}" stroke-width="2.3" />` : ""}
       <path d="${linePath(chart.you, x, y)}" fill="none" stroke="${CYAN}" stroke-width="2.3" />
-      <text x="${x(30) - 6}" y="${y(chart.challengerEnd) - 8}" text-anchor="end" fill="${GOLD}" font-size="11">Challenger ${Math.round(chart.challengerEnd)}</text>
+      ${chart.challenger.length ? `<text x="${x(30) - 6}" y="${y(chart.challengerEnd) - 8}" text-anchor="end" fill="${GOLD}" font-size="11">Challenger ${Math.round(chart.challengerEnd)}</text>` : `<text x="${x(30) - 6}" y="${pad.t + 12}" text-anchor="end" fill="${GOLD}" font-size="11">Challenger unavailable</text>`}
       <text x="${x(30) - 6}" y="${y(chart.youEnd) + 16}" text-anchor="end" fill="${CYAN}" font-size="11">You ${Math.round(chart.youEnd)}</text>
     </svg>
   `;

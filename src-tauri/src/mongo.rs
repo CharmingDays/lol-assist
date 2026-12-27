@@ -51,8 +51,9 @@ pub async fn load(config: &AppConfig) -> Result<LoadedData> {
 pub(crate) fn index_timelines(docs: &[Value]) -> HashMap<String, Value> {
     let mut map = HashMap::new();
     for doc in docs {
-        if let Some(id) = match_id(doc) {
-            map.insert(id, doc.clone());
+        let payload = crate::organize::timeline_payload(doc);
+        if let Some(id) = match_id(payload).or_else(|| match_id(doc)) {
+            map.insert(id, payload.clone());
         }
     }
     map
@@ -64,17 +65,15 @@ pub(crate) fn records_from_match(
     riot_id: Option<&str>,
     puuid: Option<&str>,
 ) -> Vec<GameRecord> {
-    let info = doc.get("info").unwrap_or(doc);
-    let participants = info
-        .get("participants")
-        .and_then(|value| value.as_array())
-        .cloned()
-        .unwrap_or_default();
+    let payload = crate::organize::match_payload(doc);
+    let info = payload.get("info").unwrap_or(payload);
+    let participants = crate::organize::participants(payload);
     if participants.is_empty() {
         return Vec::new();
     }
     let match_id = match_id(doc).unwrap_or_default();
-    let timeline = timelines.get(&match_id);
+    let nested = crate::organize::nested_timeline(doc);
+    let timeline = timelines.get(&match_id).or(nested.as_ref());
     let duration = json_i32(info, &["gameDuration"]).unwrap_or(0);
     let duration_secs = if duration > 10000 {
         duration / 1000
@@ -208,6 +207,7 @@ fn timeline_stats(
             0,
         );
     };
+    let timeline = crate::organize::timeline_payload(timeline);
     let info = timeline.get("info").unwrap_or(timeline);
     let frames = info
         .get("frames")
@@ -459,5 +459,99 @@ mod tests {
         assert!(!text.contains("secret-pass"));
         assert!(!text.contains(uri));
         assert!(!text.contains("mongodb://coach"));
+    }
+
+    fn nested_kaisa_doc() -> Value {
+        serde_json::json!({
+            "match": {
+                "metadata": { "matchId": "NA1_KAISA" },
+                "info": {
+                    "gameVersion": "15.24.1.1",
+                    "gameDuration": 1800,
+                    "gameEndTimestamp": 2_000,
+                    "queueId": 420,
+                    "participants": [
+                        {
+                            "puuid": "chall-1",
+                            "riotIdGameName": "ChallOne",
+                            "riotIdTagline": "NA1",
+                            "participantId": 1,
+                            "teamId": 100,
+                            "championName": "Kaisa",
+                            "teamPosition": "BOTTOM",
+                            "win": true,
+                            "kills": 8,
+                            "deaths": 2,
+                            "assists": 6,
+                            "totalMinionsKilled": 240,
+                            "neutralMinionsKilled": 12,
+                            "goldEarned": 14000,
+                            "visionScore": 22,
+                            "totalDamageDealtToChampions": 28000,
+                            "detectorWardsPlaced": 3,
+                            "challenges": { "killParticipation": 0.61 }
+                        },
+                        {
+                            "puuid": "opp",
+                            "participantId": 6,
+                            "teamId": 200,
+                            "championName": "Jinx",
+                            "teamPosition": "BOTTOM",
+                            "win": false,
+                            "kills": 2,
+                            "deaths": 8,
+                            "assists": 3,
+                            "totalMinionsKilled": 190,
+                            "neutralMinionsKilled": 4,
+                            "goldEarned": 11000,
+                            "visionScore": 12,
+                            "totalDamageDealtToChampions": 16000
+                        }
+                    ]
+                }
+            },
+            "timeline": {
+                "metadata": { "matchId": "NA1_KAISA" },
+                "info": {
+                    "frames": [
+                        {
+                            "timestamp": 0,
+                            "participantFrames": {
+                                "1": { "totalGold": 500, "minionsKilled": 0, "jungleMinionsKilled": 0 },
+                                "6": { "totalGold": 500, "minionsKilled": 0, "jungleMinionsKilled": 0 }
+                            },
+                            "events": []
+                        },
+                        {
+                            "timestamp": 600000,
+                            "participantFrames": {
+                                "1": { "totalGold": 4300, "minionsKilled": 82, "jungleMinionsKilled": 2 },
+                                "6": { "totalGold": 3600, "minionsKilled": 70, "jungleMinionsKilled": 1 }
+                            },
+                            "events": []
+                        }
+                    ]
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn nested_collector_documents_produce_kaisa_bot_records() {
+        let doc = nested_kaisa_doc();
+        let mut timelines = HashMap::new();
+        if let Some(timeline) = crate::organize::nested_timeline(&doc) {
+            timelines.insert("NA1_KAISA".into(), timeline);
+        }
+        let records = records_from_match(&doc, &timelines, None, None);
+        let kaisa = records
+            .iter()
+            .find(|game| game.champion == "Kaisa")
+            .expect("Kaisa participant");
+        assert_eq!(kaisa.role, "Bot");
+        assert_eq!(kaisa.cs, 252);
+        assert_eq!(kaisa.cs_at_10, Some(84));
+        assert!(kaisa.cs_curve.iter().any(|point| point.value > 0.0));
+        assert_eq!(kaisa.opponent, "Jinx");
     }
 }
