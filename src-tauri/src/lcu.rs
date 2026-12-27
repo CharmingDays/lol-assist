@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use sysinfo::{ProcessesToUpdate, System};
 
-const MATCH_LIMIT: u32 = 50;
+const MATCH_LIMIT: u32 = crate::history::PLAYER_MATCH_LIMIT;
 const MATCH_PAGE: u32 = 20;
 
 #[derive(Clone)]
@@ -959,7 +959,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn snapshot_loads_fifty_games_when_history_is_paged() {
+    async fn snapshot_loads_twenty_games_when_history_is_paged() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         thread::spawn(move || serve_paged_history(listener, 50));
@@ -971,14 +971,17 @@ mod tests {
         })
         .unwrap();
         let snapshot = client.snapshot().await.unwrap();
-        assert_eq!(snapshot.games.len(), 50);
+        assert_eq!(snapshot.games.len(), 20);
 
+        let last10 = crate::coach::trends_view(&snapshot.games, &[], 10);
         let last20 = crate::coach::trends_view(&snapshot.games, &[], 20);
-        let last50 = crate::coach::trends_view(&snapshot.games, &[], 50);
+        let requested50 = crate::coach::trends_view(&snapshot.games, &[], 50);
+        assert_eq!(last10.games.len(), 10);
         assert_eq!(last20.games.len(), 20);
-        assert_eq!(last50.games.len(), 50);
-        assert_ne!(last20.subtitle, last50.subtitle);
-        assert_ne!(last20.cards[0].value, last50.cards[0].value);
+        assert_eq!(requested50.range, 20);
+        assert_eq!(requested50.games.len(), 20);
+        assert_ne!(last10.subtitle, last20.subtitle);
+        assert_ne!(last10.cards[0].value, last20.cards[0].value);
     }
 
     impl GameRecord {
@@ -1087,7 +1090,7 @@ mod tests {
         let game_id = 1000 + index as u64;
         game["gameId"] = json!(game_id);
         game["gameCreation"] = json!(1_798_340_000_000i64 - (index as i64) * 3_600_000);
-        if index >= 20 {
+        if index >= 10 {
             game["participants"][0]["stats"]["win"] = json!(false);
             game["participants"][0]["stats"]["kills"] = json!(2);
             game["participants"][0]["stats"]["deaths"] = json!(8);

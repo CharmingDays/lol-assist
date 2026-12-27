@@ -180,7 +180,7 @@ pub fn build_comparisons(
         apply_patch_window(&same_rank_refs, current.as_deref(), previous.as_deref());
 
     let last_game = last_finished_game(&player_rows).map(|game| game.record);
-    let recent = recent_games(&player_rows, 50)
+    let recent = recent_games(&player_rows, crate::history::PLAYER_MATCH_LIMIT as usize)
         .into_iter()
         .map(|game| game.record)
         .collect::<Vec<_>>();
@@ -278,6 +278,38 @@ mod tests {
                 death_events: vec![],
             },
         }
+    }
+
+    #[test]
+    fn recent_comparison_games_stop_at_the_twenty_game_window() {
+        let player = (0..25)
+            .map(|index| {
+                game(
+                    &format!("NA1_{index}"),
+                    "me",
+                    "Kowaii#NA1",
+                    "local",
+                    "15.24",
+                    100 - index,
+                    "Ahri",
+                )
+            })
+            .collect();
+        let bundle = build_comparisons(
+            player,
+            Vec::new(),
+            "Kowaii#NA1",
+            Some("me"),
+            Some("GOLD"),
+            None,
+            false,
+            25,
+        );
+        assert_eq!(crate::history::PLAYER_MATCH_LIMIT, 20);
+        assert_eq!(bundle.recent_games.len(), 20);
+        assert_eq!(bundle.recent_games[0].match_id, "NA1_0");
+        assert_eq!(bundle.recent_games[19].match_id, "NA1_19");
+        assert_eq!(bundle.player_games.len(), 25);
     }
 
     #[test]

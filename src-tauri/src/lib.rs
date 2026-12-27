@@ -989,6 +989,7 @@ fn empty_last_game() -> LastGameReview {
 }
 
 fn empty_trends(range: u32) -> TrendsView {
+    let range = if range == 10 { 10 } else { 20 };
     TrendsView {
         title: format!("Your last {range} games"),
         subtitle: "No local player games are loaded.".into(),

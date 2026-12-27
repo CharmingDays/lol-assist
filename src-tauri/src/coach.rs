@@ -374,7 +374,7 @@ fn optional_bar(
 
 pub fn trends_view(games: &[GameRecord], challenger: &[GameRecord], range: u32) -> TrendsView {
     let range = match range {
-        10 | 50 => range,
+        10 => range,
         _ => 20,
     };
     let sample: Vec<GameRecord> = games.iter().take(range as usize).cloned().collect();
@@ -1135,7 +1135,7 @@ mod tests {
     use super::*;
 
     fn sample_game(index: usize) -> GameRecord {
-        let older = index >= 20;
+        let older = index >= 10;
         GameRecord {
             match_id: format!("NA1_{index}"),
             champion: if older {
@@ -1226,38 +1226,37 @@ mod tests {
     }
 
     #[test]
-    fn last_20_and_last_50_differ_when_more_than_20_games_exist() {
-        let games = sample_games(50);
+    fn last_10_and_last_20_differ_when_more_than_10_games_exist() {
+        let games = sample_games(20);
+        let last10 = trends_view(&games, &[], 10);
         let last20 = trends_view(&games, &[], 20);
-        let last50 = trends_view(&games, &[], 50);
 
+        assert_eq!(last10.range, 10);
         assert_eq!(last20.range, 20);
-        assert_eq!(last50.range, 50);
+        assert_eq!(last10.title, "Your last 10 games");
         assert_eq!(last20.title, "Your last 20 games");
-        assert_eq!(last50.title, "Your last 50 games");
+        assert_eq!(last10.games.len(), 10);
         assert_eq!(last20.games.len(), 20);
-        assert_eq!(last50.games.len(), 50);
-        assert_eq!(last20.subtitle, "20 wins, 0 losses.");
-        assert_eq!(last50.subtitle, "20 wins, 30 losses.");
-        assert_ne!(last20.cards[0].value, last50.cards[0].value);
-        assert_ne!(last20.cards[0].series, last50.cards[0].series);
+        assert_eq!(last10.subtitle, "10 wins, 0 losses.");
+        assert_eq!(last20.subtitle, "10 wins, 10 losses.");
+        assert_ne!(last10.cards[0].value, last20.cards[0].value);
+        assert_ne!(last10.cards[0].series, last20.cards[0].series);
+        assert_eq!(last10.cards[0].series.len(), 10);
         assert_eq!(last20.cards[0].series.len(), 20);
-        assert_eq!(last50.cards[0].series.len(), 50);
-        assert_ne!(last20.cards[1].value, last50.cards[1].value);
+        assert_ne!(last10.cards[1].value, last20.cards[1].value);
     }
 
     #[test]
-    fn last_20_and_last_50_share_the_loaded_games_when_only_20_exist() {
+    fn last_50_is_not_a_supported_trends_range() {
         let games = sample_games(20);
         let last20 = trends_view(&games, &[], 20);
-        let last50 = trends_view(&games, &[], 50);
+        let requested50 = trends_view(&games, &[], 50);
 
-        assert_eq!(last20.games.len(), 20);
-        assert_eq!(last50.games.len(), 20);
-        assert_eq!(last20.cards[0].value, last50.cards[0].value);
-        assert_eq!(last20.subtitle, "20 wins, 0 losses.");
-        assert_eq!(last50.subtitle, "20 wins, 0 losses. 20 games available.");
-        assert_eq!(last50.title, "Your last 50 games");
+        assert_eq!(requested50.range, 20);
+        assert_eq!(requested50.title, "Your last 20 games");
+        assert_eq!(requested50.games.len(), 20);
+        assert_eq!(requested50.cards[0].value, last20.cards[0].value);
+        assert_eq!(requested50.subtitle, last20.subtitle);
     }
 
     #[test]

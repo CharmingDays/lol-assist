@@ -261,7 +261,7 @@ function placeholderTrendsHtml() {
         <p>Loading recent games…</p>
       </div>
       <div class="range-toggle">
-        ${[10, 20, 50].map((range) => `<button data-range="${range}" class="${trendRange === range ? "active" : ""}">Last ${range}</button>`).join("")}
+        ${[10, 20].map((range) => `<button data-range="${range}" class="${trendRange === range ? "active" : ""}">Last ${range}</button>`).join("")}
       </div>
     </div>
     <section class="trend-cards">
@@ -375,7 +375,7 @@ function trendsHtml(view: TrendsView) {
         <p>${escapeHtml(view.subtitle)}</p>
       </div>
       <div class="range-toggle">
-        ${[10, 20, 50].map((range) => `<button data-range="${range}" class="${view.range === range ? "active" : ""}">Last ${range}</button>`).join("")}
+        ${[10, 20].map((range) => `<button data-range="${range}" class="${view.range === range ? "active" : ""}">Last ${range}</button>`).join("")}
       </div>
     </div>
     <section class="trend-cards">
