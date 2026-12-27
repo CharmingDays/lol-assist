@@ -8,7 +8,7 @@ The window has three screens:
 - **Trends** — recent games, with Last 10 / Last 20 / Last 50
 - **Versus Challenger** — your champion sample beside stored Challenger games
 
-The app reads the signed-in player's finished games from the League client on the same PC. If the client is not running, the window says so. It does not present example games as your match history. The app does not call the Riot API.
+The app reads the signed-in player's finished games from the League client on the same PC. If the client is not running, the window says so. It does not present example games as your match history. The window does not need a Riot API key to open. `crates/lol-api` is the shared LCU and Riot Games API layer, including the local rank-data crawler.
 
 ## Requirements
 
@@ -35,12 +35,82 @@ npm run tauri build
 
 On Windows this creates an installer under `src-tauri/target/release/bundle/`. Signed updater artifacts also need the private signing key described below.
 
+## API layer
+
+`crates/lol-api` is the reusable client for both local League Client (LCU) access and the official Riot Games League of Legends API. The desktop crate depends on it and re-exports it from `src-tauri/src/api.rs`. Screen code can call `lol_assist_lib::api::layer()` without talking to lockfiles or Riot hosts directly.
+
+The earlier Challenger collector (`lol-coach` / `collect-challenger`) is not in this repository. Challenger match and timeline documents already stored in MongoDB database `lol_coaching` can still be read by the existing loader. New Challenger samples can be fetched through `LolApi::load_challenger_sample`.
+
+### League Client (LCU)
+
+The LCU client discovers a running League client from the `LeagueClientUx` process command line (`--app-port`, `--remoting-auth-token`, `--install-directory`) or from the install-directory `lockfile`. It authenticates to `https://127.0.0.1:{port}` with HTTP Basic user `riot`. The LCU password is kept in memory and is never logged.
+
+If the client is not running, LCU calls return a clear unavailable state.
+
+Used LCU endpoints:
+
+- `GET /lol-summoner/v1/current-summoner`
+- `GET /riotclient/region-locale`
+- `GET /lol-match-history/v1/products/lol/current-summoner/matches`
+- `GET /lol-match-history/v1/products/lol/{puuid}/matches`
+- `GET /lol-match-history/v1/games/{gameId}`
+- `GET /lol-match-history/v1/game-timelines/{gameId}`
+- `GET /lol-gameflow/v1/gameflow-phase`
+- `GET /lol-ranked/v1/current-ranked-stats`
+- `GET /lol-game-data/assets/v1/champion-summary.json`
+
+### Riot Games API
+
+Other coding agents should call `lol_api::RiotApi` or the `riot-api` command instead of talking to Riot hosts directly. Full examples are in `crates/lol-api/README.md`.
+
+Set `RIOT_API` in the environment. `RIOT_API_KEY` is used only when `RIOT_API` is empty. The key is sent as `X-Riot-Token` and is never logged.
+
+This key is limited to 20 requests per second and 100 requests per 2 minutes. The client enforces those windows and, on HTTP 429, waits for `Retry-After` before retrying.
+
+```bash
+cargo run --manifest-path crates/lol-api/Cargo.toml --bin riot-api -- lookup --riot-id "Kowaii#NA1"
+cargo run --manifest-path crates/lol-api/Cargo.toml --bin riot-api -- player-matches --riot-id "Kowaii#NA1" --details --timelines --count 5
+```
+
+### Local rank data
+
+`local-rank-data` identifies the signed-in player from the League client, determines that player's ranked solo queue rank, and crawls at least 50 matches from other players in the same rank through the Riot API wrapper. Stored matches are reused. If fewer than 50 can be collected, the script reports the shortfall. A watch loop reruns the crawl when a new account signs in. Results go to MongoDB database `lol_coaching` in `rank_matches`, `rank_timelines`, `rank_players`, `rank_runs`, and `rank_meta`. Each match stores its own `gameVersion` and `patch`, and `rank_meta` records the current patch.
+
+Used Riot endpoints:
+
+- `GET /riot/account/v1/accounts/by-riot-id/{gameName}/{tagLine}`
+- `GET /riot/account/v1/accounts/by-puuid/{puuid}`
+- `GET /lol/summoner/v4/summoners/by-puuid/{puuid}`
+- `GET /lol/summoner/v4/summoners/{summonerId}`
+- `GET /lol/league/v4/entries/by-puuid/{puuid}`
+- `GET /lol/league/v4/entries/by-summoner/{summonerId}`
+- `GET /lol/league/v4/entries/{queue}/{tier}/{division}`
+- `GET /lol/league/v4/masterleagues/by-queue/{queue}`
+- `GET /lol/league/v4/grandmasterleagues/by-queue/{queue}`
+- `GET /lol/league/v4/challengerleagues/by-queue/{queue}`
+- `GET /lol/match/v5/matches/by-puuid/{puuid}/ids`
+- `GET /lol/match/v5/matches/{matchId}`
+- `GET /lol/match/v5/matches/{matchId}/timeline`
+
+Default routing is NA1 / Americas, matching `LOL_REGION=North America`.
+
+### Shared interface
+
+```rust
+let api = lol_api::LolApi::from_env();
+let status = api.status().await; // LCU and Riot availability
+let local = api.load_local_player(Some("Kowaii#NA1"), 20, true).await;
+let challenger = api.load_challenger_sample(&lol_api::ChallengerFetch::default()).await;
+```
+
+`load_local_player` prefers the signed-in LCU session. If the League client is not running and a Riot API key plus Riot ID are available, it falls back to Match-V5. Otherwise `source` is `unavailable`.
+
 ## How data is loaded
 
 The UI always opens. Your games come from the local League Client API. Challenger comparison still comes from MongoDB.
 
 1. **League client (LCU)** on this PC supplies the signed-in player and that player's finished matches.
-2. **MongoDB** database `lol_coaching` supplies stored Challenger match details and timelines.
+2. **MongoDB** database `lol_coaching` supplies stored Challenger match details and timelines. `local-rank-data` can also store same-rank matches in that database.
 3. If the League client is not running, or you are not signed in, the screens say that plainly. They do not fall back to example games labeled as real.
 
 Feedback is shown after a game ends. While a game is in progress, the Last game screen stays on the previous finished match.
@@ -167,5 +237,6 @@ Upload the installer, the `.sig` file, and `latest.json` to the GitHub Release. 
 - `src/` — desktop UI
 - `src-tauri/` — Rust / Tauri backend, League client loader, MongoDB Challenger loader, coaching summaries, updater
 - `src-tauri/fixtures/lcu/` — recorded League client payloads used by tests
+- `crates/lol-api/` — shared LCU client, Riot Games API client, and local rank-data crawler
 - `config.example.toml` — local config template
 - `public/` — champion, item, and splash images used by the example screens

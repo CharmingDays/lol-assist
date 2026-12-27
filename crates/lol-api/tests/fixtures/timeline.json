@@ -1,0 +1,40 @@
+{
+  "frameInterval": 60000,
+  "frames": [
+    {
+      "timestamp": 0,
+      "participantFrames": {
+        "1": {
+          "participantId": 1,
+          "totalGold": 500,
+          "minionsKilled": 0,
+          "jungleMinionsKilled": 0,
+          "xp": 0,
+          "level": 1
+        }
+      },
+      "events": []
+    },
+    {
+      "timestamp": 600000,
+      "participantFrames": {
+        "1": {
+          "participantId": 1,
+          "totalGold": 4200,
+          "minionsKilled": 78,
+          "jungleMinionsKilled": 4,
+          "xp": 3800,
+          "level": 9
+        }
+      },
+      "events": [
+        {
+          "type": "CHAMPION_KILL",
+          "timestamp": 512000,
+          "killerId": 1,
+          "victimId": 6
+        }
+      ]
+    }
+  ]
+}

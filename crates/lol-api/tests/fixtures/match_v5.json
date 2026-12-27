@@ -1,0 +1,24 @@
+{
+  "metadata": {
+    "matchId": "NA1_555000111",
+    "participants": ["fixture-puuid-0001"]
+  },
+  "info": {
+    "gameDuration": 1845,
+    "gameEndTimestamp": 1735301845000,
+    "queueId": 420,
+    "participants": [
+      {
+        "puuid": "fixture-puuid-0001",
+        "riotIdGameName": "FixturePlayer",
+        "riotIdTagline": "NA1",
+        "championName": "Ahri",
+        "teamPosition": "MIDDLE",
+        "win": true,
+        "kills": 8,
+        "deaths": 3,
+        "assists": 11
+      }
+    ]
+  }
+}

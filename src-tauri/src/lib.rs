@@ -1,3 +1,4 @@
+pub mod api;
 mod champions;
 mod coach;
 mod config;

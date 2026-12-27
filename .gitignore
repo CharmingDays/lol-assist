@@ -3,6 +3,7 @@ node_modules/
 dist/
 src-tauri/target/
 src-tauri/gen/
+crates/lol-api/target/
 
 # Local secrets and machine-specific config
 config.toml

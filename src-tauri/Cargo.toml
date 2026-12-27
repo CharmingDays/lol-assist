@@ -26,6 +26,7 @@ tauri-plugin-process = "2.4.0"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 base64 = "0.22"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+lol-api = { path = "../crates/lol-api" }
 
 [dev-dependencies]
 pretty_assertions = "1"
