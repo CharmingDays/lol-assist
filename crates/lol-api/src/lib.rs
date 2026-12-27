@@ -14,7 +14,7 @@ mod secret;
 pub use availability::{Availability, Unavailable};
 pub use error::{ApiError, Result};
 pub use lcu::{LcuClient, LcuCredentials, LocalPlayerSnapshot};
-pub use riot::{ChallengerDataset, ChallengerFetch, RiotClient};
+pub use riot::{ChallengerDataset, ChallengerFetch, PlayerLookup, RiotApi, RiotClient};
 pub use secret::Secret;
 
 use serde::{Deserialize, Serialize};

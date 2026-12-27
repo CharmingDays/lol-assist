@@ -60,9 +60,16 @@ Used LCU endpoints:
 
 ### Riot Games API
 
+Other coding agents should call `lol_api::RiotApi` or the `riot-api` command instead of talking to Riot hosts directly. Full examples are in `crates/lol-api/README.md`.
+
 Set `RIOT_API` in the environment. `RIOT_API_KEY` is used only when `RIOT_API` is empty. The key is sent as `X-Riot-Token` and is never logged.
 
 This key is limited to 20 requests per second and 100 requests per 2 minutes. The client enforces those windows and, on HTTP 429, waits for `Retry-After` before retrying.
+
+```bash
+cargo run --manifest-path crates/lol-api/Cargo.toml --bin riot-api -- lookup --riot-id "Kowaii#NA1"
+cargo run --manifest-path crates/lol-api/Cargo.toml --bin riot-api -- player-matches --riot-id "Kowaii#NA1" --details --timelines --count 5
+```
 
 Used Riot endpoints:
 

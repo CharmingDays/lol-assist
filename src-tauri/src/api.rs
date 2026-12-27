@@ -3,7 +3,7 @@
 
 pub use lol_api::{
     ApiStatus, Availability, ChallengerDataset, ChallengerFetch, LcuClient, LocalPlayerResult,
-    LocalPlayerSnapshot, LolApi, RiotClient,
+    LocalPlayerSnapshot, LolApi, RiotApi, RiotClient,
 };
 
 pub fn layer() -> LolApi {

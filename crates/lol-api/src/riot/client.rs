@@ -206,7 +206,7 @@ impl RiotClient {
     ) -> Result<ChallengerDataset> {
         let league = self.challenger_league(&fetch.queue).await?;
         let mut entries = league.entries.clone();
-        entries.sort_by(|a, b| b.league_points.cmp(&a.league_points));
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.league_points));
         let mut players = Vec::new();
         for entry in entries.into_iter().take(fetch.max_players) {
             let puuid = self.resolve_entry_puuid(&entry).await?;
