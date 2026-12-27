@@ -14,6 +14,7 @@ export interface DataStatus {
   playerMatches: number;
   configPath: string | null;
   detail: string;
+  loading: boolean;
 }
 
 export interface StatBar {

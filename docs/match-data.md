@@ -1,6 +1,6 @@
 # Stored match data
 
-This note describes how `lol_coaching` match data is organized for comparisons. The desktop app reads the result. Fetching from the League client or the Riot API stays outside this layer.
+This note describes how `lol_coaching` match data is organized for comparisons. The desktop app reads the result. The League client identifies the signed-in player. The desktop app writes that player's Riot Match-V5 games to `player_matches` and `player_timelines` after fetching them.
 
 The live Orange Pi database was not reachable from the environment that wrote this. The layout below is based on the app's current loader, the Challenger counts already stored (45 players, 629 unique matches, 629 timelines, 900 player-match links), and local fixture tests.
 
@@ -17,7 +17,7 @@ Raw Riot payloads stay in place:
 | `players` | Tracked players with `puuid`, Riot ID, rank, and cohort |
 | `player_match_links` | One row per tracked player in a stored match |
 
-The app also accepts older names such as `match_details`, `challenger_matches`, and `match_timelines`. If `player_matches` holds full match payloads, those documents are treated as the local player's games. If it holds `{ matchId, puuid }` rows, they are treated as links.
+The app also accepts older names such as `match_details`, `challenger_matches`, and `match_timelines`. If `player_matches` holds full match payloads, those documents are treated as the local player's games. If it holds `{ matchId, puuid }` rows, they are treated as links. Startup reuses a stored match or timeline whenever the `matchId` is already present, including copies in `matches` and `timelines`, and does not download that payload again. `player_history_meta` stores the last known match id for each local player so a later launch only asks Riot for matches newer than that id.
 
 Derived collections used by comparisons:
 

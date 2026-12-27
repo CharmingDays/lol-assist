@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
@@ -58,35 +59,46 @@ async function boot() {
     render();
     return;
   }
-  renderShell("Loading your games from the League client…");
+  dashboard = placeholderDashboard();
+  render();
   try {
+    await listen<Dashboard>("dashboard-updated", (event) => {
+      void applyDashboard(event.payload);
+    });
     await reloadDashboard();
     void checkForUpdates(false);
     window.setInterval(() => {
       void watchClient();
     }, 4000);
   } catch (error) {
-    renderShell(`Could not load coaching data. ${String(error)}`);
+    if (!dashboard) dashboard = placeholderDashboard();
+    dashboard.status.detail = `Could not load coaching data. ${String(error)}`;
+    render();
   }
 }
 
-async function reloadDashboard() {
-  dashboard = await invoke<Dashboard>("load_dashboard");
+async function applyDashboard(next: Dashboard) {
+  dashboard = next;
   versusChampion = dashboard.versus.champion || versusChampion;
   versusRole = dashboard.versus.role || versusRole;
   versusSample = dashboard.versus.sample || versusSample;
-  if (trendRange && trendRange !== dashboard.trends.range) {
+  if (trendRange && trendRange !== dashboard.trends.range && dashboard.status.playerMatches > 0) {
     dashboard.trends = await invoke<TrendsView>("load_trends", { range: trendRange });
-  } else {
+  } else if (dashboard.trends.range) {
     trendRange = dashboard.trends.range || trendRange;
   }
   await hydrateIcons(dashboard);
   render();
 }
 
+async function reloadDashboard(refresh = false) {
+  const next = await invoke<Dashboard>(refresh ? "refresh_dashboard" : "load_dashboard");
+  await applyDashboard(next);
+}
+
 async function watchClient() {
   if (reloadBusy) return;
-  const unavailable = !dashboard || dashboard.status.source !== "lcu";
+  const unavailable = !dashboard || !homeReady(dashboard);
   try {
     const phase = await invoke<string>("client_phase");
     const becameAvailable = lastPhase === "ClientNotRunning" && phase !== "ClientNotRunning";
@@ -101,7 +113,7 @@ async function watchClient() {
       (unavailable && phase !== "ClientNotRunning")
     ) {
       reloadBusy = true;
-      await reloadDashboard();
+      await reloadDashboard(true);
     }
   } catch {
     clientCheckFailed = true;
@@ -109,9 +121,9 @@ async function watchClient() {
     if (unavailable) {
       reloadBusy = true;
       try {
-        await reloadDashboard();
+        await reloadDashboard(true);
       } catch {
-        // The unavailable screen stays until the next automatic check.
+        // The home page stays up until the next automatic check.
       }
     }
   } finally {
@@ -119,18 +131,12 @@ async function watchClient() {
   }
 }
 
-function isLivePhase(phase: string) {
-  return phase === "GameStart" || phase === "InProgress" || phase === "Reconnect";
+function homeReady(data: Dashboard) {
+  return data.status.source === "riot" || data.status.source === "loading" || data.status.source === "lcu";
 }
 
-function renderShell(message: string) {
-  app!.innerHTML = `
-    <div class="window">
-      ${titlebar("League client")}
-      <div class="boot">${message}</div>
-    </div>
-  `;
-  bindWindowControls();
+function isLivePhase(phase: string) {
+  return phase === "GameStart" || phase === "InProgress" || phase === "Reconnect";
 }
 
 function render() {
@@ -193,10 +199,108 @@ function navItem(id: Screen, label: string, icon: string) {
 }
 
 function screenHtml(data: Dashboard) {
-  if (data.status.source !== "lcu") return unavailableHtml(data);
+  if (data.status.source === "loading" || data.status.loading) {
+    if (screen === "trends") {
+      return data.trends.games.length ? trendsHtml(data.trends) : placeholderTrendsHtml();
+    }
+    if (screen === "versus") {
+      return data.versus.groups.length ? versusHtml(data.versus) : placeholderVersusHtml();
+    }
+    return data.lastGame.kda ? lastGameHtml(data) : placeholderLastGameHtml(data);
+  }
+  if (!homeReady(data)) return unavailableHtml(data);
   if (screen === "trends") return trendsHtml(data.trends);
   if (screen === "versus") return versusHtml(data.versus);
   return lastGameHtml(data);
+}
+
+function placeholderLastGameHtml(data: Dashboard) {
+  return `
+    <section class="hero placeholder-block">
+      <div class="placeholder-portrait"></div>
+      <div class="hero-copy">
+        <div class="placeholder-line wide"></div>
+        <div class="placeholder-line"></div>
+        <div class="placeholder-line short"></div>
+      </div>
+      <div class="hero-kda">
+        <div class="placeholder-line"></div>
+        <div class="kda-label">kills, deaths, assists</div>
+      </div>
+    </section>
+    <p class="muted loading-note">${escapeHtml(data.status.detail || "Loading recent games…")}</p>
+    <section class="stat-row">
+      ${["KDA ratio", "CS", "Gold", "Vision score", "Kill participation"]
+        .map(
+          (label) => `
+        <article class="stat-card placeholder-block">
+          <div class="stat-label">${label}</div>
+          <div class="placeholder-line"></div>
+          <div class="placeholder-line short"></div>
+        </article>`,
+        )
+        .join("")}
+    </section>
+    <section class="split">
+      <article class="panel review placeholder-block">
+        <div class="placeholder-line wide"></div>
+        <div class="placeholder-line"></div>
+        <div class="placeholder-line"></div>
+      </article>
+      <div class="side-stack">
+        <article class="panel placeholder-block">
+          <h3>Gold lead</h3>
+          <div class="placeholder-chart"></div>
+        </article>
+        <article class="panel placeholder-block">
+          <h3>Kills and deaths</h3>
+          <div class="placeholder-chart"></div>
+        </article>
+      </div>
+    </section>
+  `;
+}
+
+function placeholderTrendsHtml() {
+  return `
+    <div class="page-head">
+      <div>
+        <h1>Your last ${trendRange} games</h1>
+        <p>Loading recent games…</p>
+      </div>
+      <div class="range-toggle">
+        ${[10, 20, 50].map((range) => `<button data-range="${range}" class="${trendRange === range ? "active" : ""}">Last ${range}</button>`).join("")}
+      </div>
+    </div>
+    <section class="trend-cards">
+      ${["CS per minute", "Deaths per game", "Vision score per minute", "Gold per minute"]
+        .map(
+          (label) => `
+        <article class="stat-card trend-card placeholder-block">
+          <div class="stat-label">${label}</div>
+          <div class="placeholder-line"></div>
+          <div class="placeholder-chart short"></div>
+        </article>`,
+        )
+        .join("")}
+    </section>
+  `;
+}
+
+function placeholderVersusHtml() {
+  return `
+    <div class="page-head">
+      <div>
+        <h1>Versus Challenger</h1>
+        <p>Loading recent games…</p>
+      </div>
+    </div>
+    <section class="panel placeholder-block">
+      <div class="placeholder-line wide"></div>
+      <div class="placeholder-line"></div>
+      <div class="placeholder-chart"></div>
+    </section>
+  `;
 }
 
 function unavailableHtml(data: Dashboard) {
@@ -422,7 +526,7 @@ function settingsPanel(data: Dashboard) {
         <p><strong>Data source</strong><br />${escapeHtml(data.status.sourceLabel)}</p>
         <p class="muted">${escapeHtml(data.status.detail)}</p>
         <p class="muted">Config file: ${escapeHtml(data.status.configPath ?? "not found, using defaults")}</p>
-        <p class="muted">Your games come from the League client on this PC. Challenger matches come from MongoDB. The app never needs a Riot API key, and it does not show the client password.</p>
+        <p class="muted">The League client identifies the signed-in summoner. Recent games come from the Riot Games API and are reused from MongoDB after the first fetch. Put RIOT_API in the same local .env file as the MongoDB connection string. The app does not show the client password or the API key.</p>
         <div class="settings-update">
           <div class="update-kicker">Updates</div>
           ${settingsUpdateBody()}
@@ -551,11 +655,26 @@ async function lastGamePreviewDashboard(kind: string): Promise<Dashboard> {
     player: { riotId: "Kowaii#NA1", region: "North America" },
     status: {
       ...base.status,
-      source: "lcu",
+      source: "riot",
       sourceLabel: "Local player",
+      loading: false,
       detail: "Preview of the Last game comparison graphs.",
     },
     lastGame,
+  };
+}
+
+function placeholderDashboard(): Dashboard {
+  const preview = previewDashboard();
+  return {
+    ...preview,
+    status: {
+      ...preview.status,
+      source: "loading",
+      sourceLabel: "Local player",
+      loading: true,
+      detail: "Loading recent games from the Riot Games API.",
+    },
   };
 }
 
@@ -572,6 +691,7 @@ function previewDashboard(): Dashboard {
       configPath: null,
       detail:
         "League client is not running. Open League of Legends on this PC and sign in. LoL Assist reads your finished games from the local client.",
+      loading: false,
     },
     lastGame: {
       champion: "",
@@ -877,7 +997,7 @@ async function installPendingUpdate() {
 }
 
 async function hydrateIcons(data: Dashboard) {
-  if (data.status.source !== "lcu") return;
+  if (!homeReady(data) && data.status.source !== "loading") return;
   const champions = new Set<string>([data.lastGame.champion, data.lastGame.opponent, ...data.trends.games.map((game) => game.champion), ...data.versus.champions]);
   const items = new Set<number>(data.lastGame.items);
   await Promise.all([

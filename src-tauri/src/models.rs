@@ -18,6 +18,8 @@ pub struct DataStatus {
     pub player_matches: usize,
     pub config_path: Option<String>,
     pub detail: String,
+    #[serde(default)]
+    pub loading: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

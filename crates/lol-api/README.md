@@ -2,7 +2,7 @@
 
 Shared League of Legends API layer for lol-assist. Other coding agents should use this crate, or the `riot-api` command, instead of calling the Riot Games League of Legends API or the local LCU API directly.
 
-The LCU client is unchanged: it still discovers the running League client and reads the signed-in player's games.
+The LCU client still discovers the running League client and reads the signed-in player's identity. The desktop app loads that player's match history from the Riot Games API.
 
 ## Riot Games API wrapper
 
@@ -12,7 +12,7 @@ Use `lol_api::RiotApi` from Rust, or `riot-api` from a shell.
 
 | Variable | Purpose |
 | --- | --- |
-| `RIOT_API` | Riot Games API key. Preferred. |
+| `RIOT_API` | Riot Games API key. Preferred. Read from the process environment or the same local `.env` files as `MONGODB_URI`. |
 | `RIOT_API_KEY` | Fallback when `RIOT_API` is empty. |
 | `LOL_REGION` | Platform routing label, default `North America` (`na1` / `americas`). |
 
