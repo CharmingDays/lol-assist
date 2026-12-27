@@ -1,6 +1,6 @@
 [package]
 name = "lol-assist"
-version = "0.2.0"
+version = "0.3.0"
 description = "Personal League of Legends post-game coaching desktop app"
 authors = ["Kowaii"]
 edition = "2021"
