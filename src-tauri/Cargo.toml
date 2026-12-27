@@ -1,0 +1,31 @@
+[package]
+name = "lol-assist"
+version = "0.1.0"
+description = "Personal League of Legends post-game coaching desktop app"
+authors = ["Kowaii"]
+edition = "2021"
+
+[lib]
+name = "lol_assist_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+mongodb = "3.11.0"
+toml = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+anyhow = "1"
+futures = "0.3"
+tauri-plugin-process = "2.4.0"
+
+[dev-dependencies]
+pretty_assertions = "1"
+
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+tauri-plugin-updater = "2.14.1"

@@ -1,0 +1,51 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "LoL Coaching",
+  "version": "0.1.0",
+  "identifier": "com.kowaii.lolassist",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "LoL Coaching",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1180,
+        "minHeight": 740,
+        "decorations": false,
+        "backgroundColor": "#0b0e14",
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "createUpdaterArtifacts": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/henry.b@example.net",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZFNUQ1Q0U1MUE1MUM4NzEKUldSeHlGRWE1VnhkL3BwaXNhaHR5VU9Xem8wMVJ0SExwOUVhSUhKOEsybS9tdGRnbXVDRHU1UjcK",
+      "endpoints": [
+        "https://github.com/CharmingDays/lol-assist/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}
