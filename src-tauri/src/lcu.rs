@@ -270,6 +270,36 @@ impl LcuClient {
     }
 }
 
+/// Read the signed-in player and gameflow phase. Match history is not loaded here.
+pub async fn identity_snapshot(client: &LcuClient) -> Result<(LocalPlayer, String)> {
+    let player = client.current_player().await?;
+    let phase = client
+        .gameflow_phase()
+        .await
+        .unwrap_or_else(|_| "Unknown".into());
+    Ok((player, phase))
+}
+
+/// Identify the signed-in player, and if that local request fails, rediscover the client and retry once.
+pub async fn identity_retrying(client: LcuClient) -> Result<(LcuClient, LocalPlayer, String)> {
+    match identity_snapshot(&client).await {
+        Ok((player, phase)) => Ok((client, player, phase)),
+        Err(first_error) => {
+            let Some(credentials) = discover_client() else {
+                return Err(first_error);
+            };
+            let fresh = match LcuClient::connect(credentials) {
+                Ok(fresh) => fresh,
+                Err(_) => return Err(first_error),
+            };
+            match identity_snapshot(&fresh).await {
+                Ok((player, phase)) => Ok((fresh, player, phase)),
+                Err(_) => Err(first_error),
+            }
+        }
+    }
+}
+
 /// Load a snapshot, and if the local request fails, read the League client again and retry once.
 pub async fn snapshot_retrying(client: LcuClient) -> Result<(LcuClient, LcuSnapshot)> {
     match client.snapshot().await {
@@ -866,6 +896,25 @@ mod tests {
     }
 
     static LOCKFILE_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[tokio::test]
+    async fn identity_snapshot_reads_the_signed_in_player_without_match_history() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || serve_identity_without_history(listener));
+        let client = LcuClient::connect(LcuCredentials {
+            port,
+            protocol: "http".into(),
+            password: "fixture-secret".into(),
+            source: "test".into(),
+        })
+        .unwrap();
+        let (player, phase) = identity_snapshot(&client).await.unwrap();
+        assert_eq!(player.riot_id, "grow everyday#NA1");
+        assert_eq!(player.region, "North America");
+        assert_eq!(phase, "Unknown");
+        assert!(client.snapshot().await.is_err());
+    }
 
     #[tokio::test]
     async fn signed_in_player_is_read_when_match_history_fails() {

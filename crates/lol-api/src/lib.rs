@@ -14,7 +14,10 @@ pub mod riot;
 mod secret;
 
 pub use availability::{Availability, Unavailable};
-pub use envfile::{env_file_candidates, mongo_settings, redact_mongo_text, MongoSettings};
+pub use envfile::{
+    env_file_candidates, local_env_value, mongo_settings, redact_mongo_text, riot_api_key,
+    MongoSettings,
+};
 pub use error::{ApiError, Result};
 pub use lcu::{LcuClient, LcuCredentials, LocalPlayerSnapshot};
 pub use rank::{

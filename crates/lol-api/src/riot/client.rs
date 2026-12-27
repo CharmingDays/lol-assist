@@ -356,15 +356,7 @@ impl RiotClient {
 }
 
 pub fn api_key_from_env() -> Option<Secret> {
-    for name in ["RIOT_API", "RIOT_API_KEY"] {
-        if let Ok(value) = std::env::var(name) {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                return Some(Secret::new(trimmed));
-            }
-        }
-    }
-    None
+    crate::envfile::riot_api_key().map(Secret::new)
 }
 
 fn encode(value: &str) -> String {

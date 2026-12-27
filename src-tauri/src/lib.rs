@@ -6,6 +6,7 @@ pub mod config;
 #[cfg(test)]
 mod example;
 mod format;
+mod history;
 mod lcu;
 mod minimap;
 mod models;
@@ -17,20 +18,29 @@ pub mod store;
 use base64::Engine;
 use champions::champion_id;
 use config::AppConfig;
+use history::{
+    fetch_plan, ids_newer_than, load_last_match_id, load_stored_history, lookup_stored_ids,
+    merge_match_window, records_from_history, riot_client_for_region, riot_match_ids_until,
+    save_last_match_id, save_player_match, save_player_timeline, StoredHistory, PLAYER_MATCH_LIMIT,
+};
 use lcu::{
-    asset_retrying, discover_client, phase_is_in_game, phase_is_post_game, phase_retrying,
-    player_retrying, snapshot_retrying, LcuClient,
+    asset_retrying, discover_client, identity_retrying, phase_is_in_game, phase_is_post_game,
+    phase_retrying, player_retrying, LcuClient,
 };
 use models::{
     ChartPoint, CsChart, Dashboard, DataStatus, GameRecord, GoldLeadChart, LastGameReview,
     PlayerIdentity, TrendsView, VersusView,
 };
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use tauri::State;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State};
 
 pub struct AppState {
     config: AppConfig,
     cache: Mutex<Option<SessionCache>>,
+    loading: AtomicBool,
 }
 
 struct SessionCache {
@@ -41,11 +51,53 @@ struct SessionCache {
 }
 
 #[tauri::command]
-async fn load_dashboard(state: State<'_, AppState>) -> Result<Dashboard, String> {
-    let session = build_session(&state.config).await;
-    let dashboard = session.dashboard.clone();
-    *state.cache.lock().map_err(|err| err.to_string())? = Some(session);
-    Ok(dashboard)
+async fn load_dashboard(app: AppHandle, state: State<'_, AppState>) -> Result<Dashboard, String> {
+    start_dashboard_load(app, &state, false)?;
+    current_dashboard(&state)
+}
+
+#[tauri::command]
+async fn refresh_dashboard(app: AppHandle, state: State<'_, AppState>) -> Result<Dashboard, String> {
+    start_dashboard_load(app, &state, true)?;
+    current_dashboard(&state)
+}
+
+fn start_dashboard_load(app: AppHandle, state: &AppState, force: bool) -> Result<(), String> {
+    if !force {
+        if let Ok(cache) = state.cache.lock() {
+            if cache
+                .as_ref()
+                .map(|session| !session.dashboard.status.loading)
+                .unwrap_or(false)
+                && !state.loading.load(Ordering::SeqCst)
+            {
+                return Ok(());
+            }
+        }
+    }
+    if state
+        .loading
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let config = state.config.clone();
+    tauri::async_runtime::spawn(async move {
+        run_dashboard_load(app.clone(), config).await;
+        if let Some(state) = app.try_state::<AppState>() {
+            state.loading.store(false, Ordering::SeqCst);
+        }
+    });
+    Ok(())
+}
+
+fn current_dashboard(state: &AppState) -> Result<Dashboard, String> {
+    let cache = state.cache.lock().map_err(|err| err.to_string())?;
+    Ok(cache
+        .as_ref()
+        .map(|session| session.dashboard.clone())
+        .unwrap_or_else(|| loading_dashboard(&state.config)))
 }
 
 #[tauri::command]
@@ -149,40 +201,59 @@ async fn asset_data_url(
     Err("League client asset was not found".into())
 }
 
-async fn build_session(config: &AppConfig) -> SessionCache {
+async fn run_dashboard_load(app: AppHandle, config: AppConfig) {
+    if let Some(previous) = cached_session(&app) {
+        if !previous.player_games.is_empty() {
+            let mut dashboard = previous.dashboard.clone();
+            dashboard.status.loading = true;
+            dashboard.status.detail =
+                "Checking for newer games. Already stored matches stay on screen.".into();
+            publish(
+                &app,
+                SessionCache {
+                    dashboard,
+                    player_games: previous.player_games,
+                    challenger_games: previous.challenger_games,
+                    lcu: previous.lcu.or_else(|| cached_lcu(&app)),
+                },
+            );
+        } else {
+            publish(
+                &app,
+                SessionCache {
+                    dashboard: loading_dashboard(&config),
+                    player_games: Vec::new(),
+                    challenger_games: previous.challenger_games,
+                    lcu: previous.lcu.or_else(|| cached_lcu(&app)),
+                },
+            );
+        }
+    } else {
+        publish(
+            &app,
+            SessionCache {
+                dashboard: loading_dashboard(&config),
+                player_games: Vec::new(),
+                challenger_games: Vec::new(),
+                lcu: cached_lcu(&app),
+            },
+        );
+    }
+
     let config_path = config
         .config_path
         .as_ref()
         .map(|path| path.display().to_string());
 
     let Some(credentials) = discover_client() else {
-        return SessionCache {
-            dashboard: unavailable_dashboard(
-                config,
-                "League client not running",
-                "lcu-unavailable",
-                "League client is not running. Open League of Legends on this PC and sign in. LoL Assist reads your finished games from the local client.",
-                config_path,
-                false,
-                false,
-                0,
-                0,
-            ),
-            player_games: Vec::new(),
-            challenger_games: Vec::new(),
-            lcu: None,
-        };
-    };
-
-    let client = match LcuClient::connect(credentials) {
-        Ok(client) => client,
-        Err(err) => {
-            return SessionCache {
+        publish(
+            &app,
+            SessionCache {
                 dashboard: unavailable_dashboard(
-                    config,
-                    "League client unavailable",
+                    &config,
+                    "League client not running",
                     "lcu-unavailable",
-                    &format!("League client was found but could not be opened ({err})."),
+                    "League client is not running. Open League of Legends on this PC and sign in. LoL Assist reads the signed-in summoner from the local client, then loads match history from the Riot Games API.",
                     config_path,
                     false,
                     false,
@@ -192,19 +263,46 @@ async fn build_session(config: &AppConfig) -> SessionCache {
                 player_games: Vec::new(),
                 challenger_games: Vec::new(),
                 lcu: None,
-            };
+            },
+        );
+        return;
+    };
+
+    let client = match LcuClient::connect(credentials) {
+        Ok(client) => client,
+        Err(err) => {
+            publish(
+                &app,
+                SessionCache {
+                    dashboard: unavailable_dashboard(
+                        &config,
+                        "League client unavailable",
+                        "lcu-unavailable",
+                        &format!("League client was found but could not be opened ({err})."),
+                        config_path,
+                        false,
+                        false,
+                        0,
+                        0,
+                    ),
+                    player_games: Vec::new(),
+                    challenger_games: Vec::new(),
+                    lcu: None,
+                },
+            );
+            return;
         }
     };
 
-    let (client, snapshot) = match snapshot_retrying(client).await {
+    let (client, local_player, phase) = match identity_retrying(client).await {
         Ok(loaded) => loaded,
         Err(err) => {
             let mut dashboard = unavailable_dashboard(
-                config,
+                &config,
                 "League client unavailable",
                 "lcu-unavailable",
                 &format!(
-                    "League client is running, but your games could not be read ({err}). Sign in to the client and try again."
+                    "League client is running, but the signed-in player could not be read ({err}). Sign in to the client and try again."
                 ),
                 config_path,
                 true,
@@ -227,118 +325,482 @@ async fn build_session(config: &AppConfig) -> SessionCache {
                     }
                 }
             }
-            return SessionCache {
-                dashboard,
-                player_games: Vec::new(),
-                challenger_games: Vec::new(),
-                lcu,
-            };
+            publish(
+                &app,
+                SessionCache {
+                    dashboard,
+                    player_games: Vec::new(),
+                    challenger_games: Vec::new(),
+                    lcu,
+                },
+            );
+            return;
         }
     };
 
-    let (challenger_games, mongodb_connected, mongo_detail) = load_challenger(config).await;
     let player = PlayerIdentity {
-        riot_id: snapshot.player.riot_id.clone(),
-        region: snapshot.player.region.clone(),
+        riot_id: local_player.riot_id.clone(),
+        region: local_player.region.clone(),
+    };
+    publish(
+        &app,
+        SessionCache {
+            dashboard: loading_dashboard(&config).with_player(player.clone()),
+            player_games: Vec::new(),
+            challenger_games: Vec::new(),
+            lcu: Some(client.clone()),
+        },
+    );
+
+    let mut stored = match load_stored_history(&config, &local_player.puuid).await {
+        Ok(history) => history,
+        Err(_) => StoredHistory::default(),
+    };
+    let mut match_ids: Vec<String> = stored.matches.keys().cloned().collect();
+    match_ids.sort_by(|a, b| {
+        let ended = |id: &str| {
+            stored
+                .matches
+                .get(id)
+                .and_then(|doc| {
+                    doc.pointer("/info/gameEndTimestamp")
+                        .or_else(|| doc.pointer("/info/gameCreation"))
+                        .and_then(|value| value.as_i64())
+                })
+                .unwrap_or(0)
+        };
+        ended(b).cmp(&ended(a))
+    });
+    match_ids.truncate(PLAYER_MATCH_LIMIT as usize);
+
+    let mut games = records_from_history(&match_ids, &stored, &local_player);
+    let mut challenger_games = cached_challenger(&app);
+    if !games.is_empty() {
+        publish_progress(
+            &app,
+            &config,
+            player.clone(),
+            &games,
+            &challenger_games,
+            Some(client.clone()),
+            true,
+            false,
+            &phase,
+            "Showing stored games while newer match history is checked.",
+        );
+    }
+
+    let riot = match riot_client_for_region(&local_player.region) {
+        Ok(client) => client,
+        Err(err) => {
+            let (challenger, mongodb_connected, mongo_detail) = load_challenger(&config).await;
+            challenger_games = challenger;
+            if games.is_empty() {
+                let mut detail = format!(
+                    "Signed in as {}. Match history needs a Riot Games API key. {err}",
+                    local_player.riot_id
+                );
+                if let Some(mongo_detail) = mongo_detail {
+                    detail.push(' ');
+                    detail.push_str(&mongo_detail);
+                }
+                publish(
+                    &app,
+                    SessionCache {
+                        dashboard: unavailable_dashboard(
+                            &config,
+                            "Local player",
+                            "riot-unavailable",
+                            &detail,
+                            config_path,
+                            true,
+                            mongodb_connected,
+                            challenger_games.len(),
+                            0,
+                        )
+                        .with_player(player),
+                        player_games: Vec::new(),
+                        challenger_games,
+                        lcu: Some(client),
+                    },
+                );
+            } else {
+                publish_progress(
+                    &app,
+                    &config,
+                    player,
+                    &games,
+                    &challenger_games,
+                    Some(client),
+                    false,
+                    mongodb_connected,
+                    &phase,
+                    &format!(
+                        "Showing {} stored games. Newer matches could not be checked because the Riot API key is missing.",
+                        games.len()
+                    ),
+                );
+            }
+            return;
+        }
     };
 
-    if snapshot.games.is_empty() {
-        let mut detail = format!(
-            "Signed in as {}. The League client has no finished games to review yet.",
-            snapshot.player.riot_id
+    let last_known = load_last_match_id(&config, &local_player.puuid)
+        .await
+        .ok()
+        .flatten();
+    let stored_ids = match_ids.clone();
+    match riot_match_ids_until(&riot, &local_player.puuid, last_known.as_deref()).await {
+        Ok(ids) => {
+            let newer = ids_newer_than(&ids, last_known.as_deref());
+            match_ids = merge_match_window(&newer, &stored_ids, PLAYER_MATCH_LIMIT as usize);
+            if match_ids.is_empty() {
+                match_ids = ids;
+            }
+        }
+        Err(err) => {
+            let (challenger, mongodb_connected, mongo_detail) = load_challenger(&config).await;
+            challenger_games = challenger;
+            if games.is_empty() {
+                publish(
+                    &app,
+                    SessionCache {
+                        dashboard: unavailable_dashboard(
+                            &config,
+                            "Local player",
+                            "riot-unavailable",
+                            &format!(
+                                "Signed in as {}. Riot match history could not be read ({err}).",
+                                local_player.riot_id
+                            ),
+                            config_path,
+                            true,
+                            mongodb_connected,
+                            challenger_games.len(),
+                            0,
+                        )
+                        .with_player(player),
+                        player_games: Vec::new(),
+                        challenger_games,
+                        lcu: Some(client),
+                    },
+                );
+            } else {
+                let mut detail = format!(
+                    "Showing {} stored games. Newer Riot match history could not be read ({err}).",
+                    games.len()
+                );
+                if let Some(mongo_detail) = mongo_detail {
+                    detail.push(' ');
+                    detail.push_str(&mongo_detail);
+                }
+                publish_progress(
+                    &app,
+                    &config,
+                    player,
+                    &games,
+                    &challenger_games,
+                    Some(client),
+                    false,
+                    mongodb_connected,
+                    &phase,
+                    &detail,
+                );
+            }
+            return;
+        }
+    }
+
+    if let Ok(found) = lookup_stored_ids(&config, &match_ids).await {
+        merge_history(&mut stored, found);
+    }
+    games = records_from_history(&match_ids, &stored, &local_player);
+    if !games.is_empty() {
+        publish_progress(
+            &app,
+            &config,
+            player.clone(),
+            &games,
+            &challenger_games,
+            Some(client.clone()),
+            true,
+            config.mongodb_configured(),
+            &phase,
+            "Loaded stored matches. Fetching any games that are not in the database yet.",
         );
-        if phase_is_in_game(&snapshot.phase) {
+    }
+
+    let stored_matches: HashSet<String> = stored.matches.keys().cloned().collect();
+    let stored_timelines: HashSet<String> = stored.timelines.keys().cloned().collect();
+    let plan = fetch_plan(&match_ids, &stored_matches, &stored_timelines);
+    let mut fetched = 0usize;
+    for need in plan {
+        if need.need_match {
+            match riot.match_by_id(&need.match_id).await {
+                Ok(doc) => {
+                    stored.matches.insert(need.match_id.clone(), doc.clone());
+                    let _ = save_player_match(&config, &local_player, &doc).await;
+                }
+                Err(_) => continue,
+            }
+        }
+        if need.need_timeline {
+            if let Ok(doc) = riot.timeline_by_id(&need.match_id).await {
+                stored.timelines.insert(need.match_id.clone(), doc.clone());
+                let _ = save_player_timeline(&config, &doc).await;
+            }
+        }
+        fetched += 1;
+        games = records_from_history(&match_ids, &stored, &local_player);
+        publish_progress(
+            &app,
+            &config,
+            player.clone(),
+            &games,
+            &challenger_games,
+            Some(client.clone()),
+            true,
+            config.mongodb_configured(),
+            &phase,
+            &format!(
+                "Loaded {} of {} recent games after fetching {} missing matches. Already stored matches were reused.",
+                games.len(),
+                match_ids.len(),
+                fetched
+            ),
+        );
+    }
+
+    let (challenger, mongodb_connected, mongo_detail) = load_challenger(&config).await;
+    challenger_games = challenger;
+    games = records_from_history(&match_ids, &stored, &local_player);
+    if let Some(newest) = match_ids.first() {
+        if stored.matches.contains_key(newest) {
+            let _ = save_last_match_id(&config, &local_player.puuid, newest).await;
+        }
+    }
+
+    if games.is_empty() {
+        let mut detail = format!(
+            "Signed in as {}. The Riot Games API has no finished games to review yet.",
+            local_player.riot_id
+        );
+        if phase_is_in_game(&phase) {
             detail = format!(
                 "Signed in as {}. A game is in progress. Coaching stays on finished games only.",
-                snapshot.player.riot_id
+                local_player.riot_id
             );
         }
         if let Some(mongo_detail) = mongo_detail {
             detail.push(' ');
             detail.push_str(&mongo_detail);
         }
-        return SessionCache {
-            dashboard: unavailable_dashboard(
-                config,
-                "Local player",
-                "lcu-empty",
-                &detail,
-                config_path,
-                true,
-                mongodb_connected,
-                challenger_games.len(),
-                0,
-            )
-            .with_player(player),
-            player_games: Vec::new(),
-            challenger_games,
-            lcu: Some(client),
-        };
+        publish(
+            &app,
+            SessionCache {
+                dashboard: unavailable_dashboard(
+                    &config,
+                    "Local player",
+                    "lcu-empty",
+                    &detail,
+                    config_path,
+                    true,
+                    mongodb_connected,
+                    challenger_games.len(),
+                    0,
+                )
+                .with_player(player),
+                player_games: Vec::new(),
+                challenger_games,
+                lcu: Some(client),
+            },
+        );
+        return;
     }
 
-    let last =
-        coach::last_game_review(&snapshot.games, &challenger_games).unwrap_or_else(empty_last_game);
-    let default_champion = snapshot
-        .games
-        .first()
-        .map(|game| game.champion.clone())
-        .unwrap_or_else(|| "Ahri".into());
-    let default_role = snapshot
-        .games
-        .first()
-        .map(|game| game.role.clone())
-        .unwrap_or_else(|| "Mid lane".into());
-
     let mut detail = format!(
-        "Loaded {} finished games for {} from the League client.",
-        snapshot.games.len(),
-        snapshot.player.riot_id
+        "Loaded {} finished games for {} from the Riot Games API.",
+        games.len(),
+        local_player.riot_id
     );
-    if phase_is_in_game(&snapshot.phase) && !phase_is_post_game(&snapshot.phase) {
+    if phase_is_in_game(&phase) && !phase_is_post_game(&phase) {
         detail.push_str(" A game is in progress. This review stays on the last finished game.");
-    } else if phase_is_post_game(&snapshot.phase) {
+    } else if phase_is_post_game(&phase) {
         detail.push_str(" The client is on the post-game screen.");
     }
     if let Some(mongo_detail) = mongo_detail {
         detail.push(' ');
         detail.push_str(&mongo_detail);
-    } else {
+    } else if mongodb_connected {
         detail.push_str(&format!(
             " Challenger comparison uses {} stored participant records from {}.",
             challenger_games.len(),
             config.mongodb_database
         ));
     }
+    publish_progress(
+        &app,
+        &config,
+        player,
+        &games,
+        &challenger_games,
+        Some(client),
+        false,
+        mongodb_connected,
+        &phase,
+        &detail,
+    );
+}
 
-    let dashboard = Dashboard {
+fn merge_history(stored: &mut StoredHistory, found: StoredHistory) {
+    for (id, doc) in found.matches {
+        stored.matches.entry(id).or_insert(doc);
+    }
+    for (id, doc) in found.timelines {
+        stored.timelines.entry(id).or_insert(doc);
+    }
+}
+
+fn publish_progress(
+    app: &AppHandle,
+    config: &AppConfig,
+    player: PlayerIdentity,
+    games: &[GameRecord],
+    challenger_games: &[GameRecord],
+    lcu: Option<LcuClient>,
+    loading: bool,
+    mongodb_connected: bool,
+    _phase: &str,
+    detail: &str,
+) {
+    let dashboard = dashboard_from_games(
+        config,
+        player,
+        games,
+        challenger_games,
+        loading,
+        mongodb_connected,
+        detail,
+    );
+    publish(
+        app,
+        SessionCache {
+            dashboard,
+            player_games: games.to_vec(),
+            challenger_games: challenger_games.to_vec(),
+            lcu,
+        },
+    );
+}
+
+fn dashboard_from_games(
+    config: &AppConfig,
+    player: PlayerIdentity,
+    games: &[GameRecord],
+    challenger_games: &[GameRecord],
+    loading: bool,
+    mongodb_connected: bool,
+    detail: &str,
+) -> Dashboard {
+    let last = coach::last_game_review(games, challenger_games).unwrap_or_else(empty_last_game);
+    let default_champion = games
+        .first()
+        .map(|game| game.champion.clone())
+        .unwrap_or_else(|| "Ahri".into());
+    let default_role = games
+        .first()
+        .map(|game| game.role.clone())
+        .unwrap_or_else(|| "Mid lane".into());
+    Dashboard {
         player,
         status: DataStatus {
-            source: "lcu".into(),
+            source: "riot".into(),
             source_label: "Local player".into(),
             mongodb_configured: config.mongodb_configured(),
             mongodb_connected,
             challenger_matches: challenger_games.len(),
-            player_matches: snapshot.games.len(),
-            config_path,
-            detail,
+            player_matches: games.len(),
+            config_path: config
+                .config_path
+                .as_ref()
+                .map(|path| path.display().to_string()),
+            detail: detail.into(),
+            loading,
         },
         last_game: last,
-        trends: coach::trends_view(&snapshot.games, &challenger_games, 20),
+        trends: coach::trends_view(games, challenger_games, 20),
         versus: coach::versus_view(
-            &snapshot.games,
-            &challenger_games,
+            games,
+            challenger_games,
             &default_champion,
             &default_role,
             "Last 9 games",
         ),
-    };
-
-    SessionCache {
-        dashboard,
-        player_games: snapshot.games,
-        challenger_games,
-        lcu: Some(client),
     }
+}
+
+fn loading_dashboard(config: &AppConfig) -> Dashboard {
+    let mut dashboard = unavailable_dashboard(
+        config,
+        "Local player",
+        "loading",
+        "Loading recent games from the Riot Games API.",
+        config
+            .config_path
+            .as_ref()
+            .map(|path| path.display().to_string()),
+        false,
+        false,
+        0,
+        0,
+    );
+    dashboard.status.loading = true;
+    dashboard
+}
+
+fn publish(app: &AppHandle, session: SessionCache) {
+    let dashboard = session.dashboard.clone();
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut cache) = state.cache.lock() {
+            *cache = Some(session);
+        }
+    }
+    let _ = app.emit("dashboard-updated", dashboard);
+}
+
+fn cached_session(app: &AppHandle) -> Option<SessionCache> {
+    app.try_state::<AppState>().and_then(|state| {
+        state.cache.lock().ok().and_then(|cache| {
+            cache.as_ref().map(|session| SessionCache {
+                dashboard: session.dashboard.clone(),
+                player_games: session.player_games.clone(),
+                challenger_games: session.challenger_games.clone(),
+                lcu: session.lcu.clone(),
+            })
+        })
+    })
+}
+
+fn cached_lcu(app: &AppHandle) -> Option<LcuClient> {
+    app.try_state::<AppState>().and_then(|state| {
+        state
+            .cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.as_ref().and_then(|session| session.lcu.clone()))
+    })
+}
+
+fn cached_challenger(app: &AppHandle) -> Vec<GameRecord> {
+    app.try_state::<AppState>()
+        .and_then(|state| {
+            state.cache.lock().ok().and_then(|cache| {
+                cache
+                    .as_ref()
+                    .map(|session| session.challenger_games.clone())
+            })
+        })
+        .unwrap_or_default()
 }
 
 async fn load_challenger(config: &AppConfig) -> (Vec<GameRecord>, bool, Option<String>) {
@@ -349,8 +811,8 @@ async fn load_challenger(config: &AppConfig) -> (Vec<GameRecord>, bool, Option<S
             Some("MongoDB is not configured, so Challenger comparison is unavailable.".into()),
         );
     }
-    match mongo::load(config).await {
-        Ok(loaded) if loaded.challenger_games.is_empty() => {
+    match tokio::time::timeout(Duration::from_secs(10), mongo::load(config)).await {
+        Ok(Ok(loaded)) if loaded.challenger_games.is_empty() => {
             let mut detail = format!(
                 "Connected to MongoDB database {}, but no Challenger matches were found.",
                 config.mongodb_database
@@ -358,7 +820,7 @@ async fn load_challenger(config: &AppConfig) -> (Vec<GameRecord>, bool, Option<S
             detail.push_str(&comparison_note(&loaded));
             (loaded.challenger_games, true, Some(detail))
         }
-        Ok(loaded) => {
+        Ok(Ok(loaded)) => {
             let detail = comparison_note(&loaded);
             let detail = if detail.trim().is_empty() {
                 None
@@ -367,12 +829,17 @@ async fn load_challenger(config: &AppConfig) -> (Vec<GameRecord>, bool, Option<S
             };
             (loaded.challenger_games, true, detail)
         }
-        Err(err) => (
+        Ok(Err(err)) => (
             Vec::new(),
             false,
             Some(format!(
                 "MongoDB could not be read ({err}). Your local games are still shown."
             )),
+        ),
+        Err(_) => (
+            Vec::new(),
+            false,
+            Some("MongoDB read timed out. Your local games are still shown.".into()),
         ),
     }
 }
@@ -399,6 +866,7 @@ fn unavailable_dashboard(
             player_matches,
             config_path,
             detail: detail.into(),
+            loading: false,
         },
         last_game: empty_last_game(),
         trends: empty_trends(20),
@@ -580,9 +1048,11 @@ pub fn run() {
         .manage(AppState {
             config,
             cache: Mutex::new(None),
+            loading: AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![
             load_dashboard,
+            refresh_dashboard,
             load_trends,
             load_versus,
             update_auth_token,
@@ -619,6 +1089,18 @@ mod tests {
         assert_eq!(dashboard.player.riot_id, "Summoner#NA1");
         assert_eq!(dashboard.player.region, "North America");
         assert!(dashboard.last_game.kill_death_map.markers.is_empty());
+        assert!(!dashboard.status.loading);
+    }
+
+    #[test]
+    fn loading_dashboard_opens_without_waiting_for_match_history() {
+        let config = AppConfig::default();
+        let dashboard = loading_dashboard(&config);
+        assert_eq!(dashboard.status.source, "loading");
+        assert!(dashboard.status.loading);
+        assert_eq!(dashboard.player.riot_id, "Summoner#NA1");
+        assert_eq!(dashboard.player.region, "North America");
+        assert!(dashboard.last_game.kda.is_empty());
     }
 
     #[test]

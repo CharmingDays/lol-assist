@@ -1,7 +1,8 @@
-//! Load MongoDB settings from a local `.env` file.
+//! Load local settings from a `.env` file.
 //!
-//! The connection string is never logged. A process environment variable still
-//! overrides the file. `config.toml` is not a source for `MONGODB_URI`.
+//! MongoDB credentials and the Riot Games API key are never logged. A process
+//! environment variable still overrides the file. `config.toml` is not a source
+//! for `MONGODB_URI` or `RIOT_API`.
 
 use std::env;
 use std::fs;
@@ -27,11 +28,21 @@ impl std::fmt::Debug for MongoSettings {
 /// Precedence: process environment, then `.env`. The URI is never read from
 /// `config.toml`.
 pub fn mongo_settings() -> MongoSettings {
-    let file = read_mongo_from_env_files();
     MongoSettings {
-        uri: nonempty_env("MONGODB_URI").or(file.uri),
-        database: nonempty_env("MONGODB_DATABASE").or(file.database),
+        uri: local_env_value("MONGODB_URI"),
+        database: local_env_value("MONGODB_DATABASE"),
     }
+}
+
+/// Read a setting from the process environment, then the same `.env` locations
+/// used for MongoDB. Empty values are ignored. The value is never logged.
+pub fn local_env_value(name: &str) -> Option<String> {
+    nonempty_env(name).or_else(|| read_key_from_env_files(name))
+}
+
+/// Riot Games API key from `RIOT_API`, or `RIOT_API_KEY` when `RIOT_API` is empty.
+pub fn riot_api_key() -> Option<String> {
+    local_env_value("RIOT_API").or_else(|| local_env_value("RIOT_API_KEY"))
 }
 
 /// Places searched for `.env`, in order.
@@ -109,31 +120,46 @@ pub fn redact_mongo_text(message: &str, uri: &str) -> String {
     redacted
 }
 
-fn read_mongo_from_env_files() -> MongoSettings {
-    let mut settings = MongoSettings::default();
+fn read_key_from_env_files(name: &str) -> Option<String> {
     for path in env_file_candidates() {
-        let Some(parsed) = read_env_file(&path) else {
+        let Some(raw) = read_env_file(&path) else {
             continue;
         };
-        if settings.uri.is_none() {
-            settings.uri = parsed.uri;
-        }
-        if settings.database.is_none() {
-            settings.database = parsed.database;
-        }
-        if settings.uri.is_some() && settings.database.is_some() {
-            break;
+        if let Some(value) = parse_env_key(&raw, name) {
+            return Some(value);
         }
     }
-    settings
+    None
 }
 
-fn read_env_file(path: &Path) -> Option<MongoSettings> {
+fn read_env_file(path: &Path) -> Option<String> {
     if !path.is_file() {
         return None;
     }
-    let raw = fs::read_to_string(path).ok()?;
-    Some(parse_env_file(&raw))
+    fs::read_to_string(path).ok()
+}
+
+fn parse_env_key(raw: &str, name: &str) -> Option<String> {
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line).trim();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim() != name {
+            continue;
+        }
+        let Some(value) = unquote(value.trim()) else {
+            continue;
+        };
+        if !value.is_empty() {
+            return Some(value);
+        }
+    }
+    None
 }
 
 fn nonempty_env(name: &str) -> Option<String> {
@@ -237,6 +263,32 @@ mod tests {
         assert_eq!(settings.database.as_deref(), Some("lol_coaching"));
         let rendered = format!("{settings:?}");
         assert!(!rendered.contains("secret-pass"));
+    }
+
+    #[test]
+    fn loads_riot_api_key_from_env_file_without_logging_it() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = tempfile_dir();
+        let path = dir.join(".env");
+        fs::write(&path, "RIOT_API=rgapi-fixture-secret-key\n").unwrap();
+
+        let previous_env = env::var_os("LOL_ASSIST_ENV");
+        let previous_riot = env::var_os("RIOT_API");
+        let previous_fallback = env::var_os("RIOT_API_KEY");
+        unsafe {
+            env::set_var("LOL_ASSIST_ENV", &path);
+            env::remove_var("RIOT_API");
+            env::remove_var("RIOT_API_KEY");
+        }
+
+        let key = riot_api_key();
+        restore("LOL_ASSIST_ENV", previous_env);
+        restore("RIOT_API", previous_riot);
+        restore("RIOT_API_KEY", previous_fallback);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(&dir);
+
+        assert_eq!(key.as_deref(), Some("rgapi-fixture-secret-key"));
     }
 
     #[test]

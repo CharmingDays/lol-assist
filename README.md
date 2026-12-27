@@ -8,7 +8,7 @@ The window has three screens:
 - **Trends** — recent games, with Last 10 / Last 20 / Last 50
 - **Versus Challenger** — your champion sample beside stored Challenger games
 
-The app reads the signed-in player's finished games from the League client on the same PC. If the client is not running, the window says so. It does not present example games as your match history. The window does not need a Riot API key to open. `crates/lol-api` is the shared LCU and Riot Games API layer, including the local rank-data crawler.
+The window opens on the home page immediately. The League client identifies the signed-in summoner, profile, and region. The last 50 finished games come from the Riot Games API, and matches already stored in MongoDB are reused. If the client is not running, the window says so. It does not present example games as your match history. `crates/lol-api` is the shared LCU and Riot Games API layer, including the local rank-data crawler.
 
 ## Requirements
 
@@ -63,7 +63,7 @@ Used LCU endpoints:
 
 Other coding agents should call `lol_api::RiotApi` or the `riot-api` command instead of talking to Riot hosts directly. Full examples are in `crates/lol-api/README.md`.
 
-Set `RIOT_API` in the environment. `RIOT_API_KEY` is used only when `RIOT_API` is empty. The key is sent as `X-Riot-Token` and is never logged.
+Set `RIOT_API` in the same local `.env` file used for MongoDB, or in the process environment. `RIOT_API_KEY` is used only when `RIOT_API` is empty. The key is sent as `X-Riot-Token` and is never logged. The installed desktop app reads that `.env` from `LOL_ASSIST_ENV`, beside the executable, `%APPDATA%\lol-assist\.env`, or the working directory. The key is not shipped in the repository or the installer.
 
 This key is limited to 20 requests per second and 100 requests per 2 minutes. The client enforces those windows and, on HTTP 429, waits for `Retry-After` before retrying.
 
@@ -107,15 +107,16 @@ let challenger = api.load_challenger_sample(&lol_api::ChallengerFetch::default()
 
 ## How data is loaded
 
-The UI always opens. Your games come from the local League Client API. Challenger comparison still comes from MongoDB.
+The home page opens immediately, with placeholders while match data is still loading. Those placeholders fill in as stored games and newly fetched games arrive.
 
-1. **League client (LCU)** on this PC supplies the signed-in player and that player's finished matches.
-2. **MongoDB** database `lol_coaching` supplies stored Challenger match details and timelines. `local-rank-data` can also store same-rank matches in that database.
-3. If the League client is not running, or you are not signed in, the screens say that plainly. They do not fall back to example games labeled as real.
+1. **League client (LCU)** on this PC supplies the signed-in player: Riot ID, PUUID, region, gameflow phase, and client assets such as champion and item icons.
+2. **MongoDB** database `lol_coaching` supplies previously stored match details and timelines for that player, plus Challenger comparison data. `local-rank-data` can also store same-rank matches in that database.
+3. **Riot Games API** Match-V5 supplies the last 50 match ids and any match details or timelines that are not already in the database.
+4. If the League client is not running, or you are not signed in, the screens say that plainly. They do not fall back to example games labeled as real.
 
 Feedback is shown after a game ends. While a game is in progress, the Last game screen stays on the previous finished match.
 
-The local player is the account currently signed in to the League client. The app reads Riot ID (`gameName#tagLine`), region, and PUUID from `/lol-summoner/v1/current-summoner`. It does not ask you to type a Riot ID for the main screens.
+The local player is the account currently signed in to the League client. The app reads Riot ID (`gameName#tagLine`), region, and PUUID from `/lol-summoner/v1/current-summoner`. It does not ask you to type a Riot ID for the main screens. LCU is not used to load match history.
 
 Client credentials come from the League `lockfile`, or from the `LeagueClientUx` process command line (`--app-port` and `--remoting-auth-token`). The password stays in memory. It is not logged, displayed, or written to the repo.
 
@@ -124,11 +125,15 @@ LCU endpoints used:
 - `GET /lol-summoner/v1/current-summoner`
 - `GET /riotclient/region-locale`
 - `GET /lol-gameflow/v1/gameflow-phase`
-- `GET /lol-match-history/v1/products/lol/{puuid}/matches`
-- `GET /lol-match-history/v1/games/{gameId}`
-- `GET /lol-match-history/v1/game-timelines/{gameId}`
-- `GET /lol-game-data/assets/v1/champion-summary.json`
 - champion, item, and splash assets from `/lol-game-data/assets/v1/`
+
+Riot Match-V5 endpoints used for the local player's last 50 games:
+
+- `GET /lol/match/v5/matches/by-puuid/{puuid}/ids`
+- `GET /lol/match/v5/matches/{matchId}`
+- `GET /lol/match/v5/matches/{matchId}/timeline`
+
+Fetched matches are stored in `player_matches` and timelines in `player_timelines`. The newest stored match id is kept in `player_history_meta`. Later launches read that last known match id, collect only newer match ids from Riot, and combine those with the stored games to form the current set of 50. Match details and timelines already in the database are not downloaded again.
 
 The client uses a local HTTPS port and a self-signed certificate. Requests go only to `127.0.0.1`.
 
@@ -144,7 +149,7 @@ copy .env.example .env
 
 `.env` is gitignored. `.env.example` contains empty `MONGODB_URI` and `MONGODB_DATABASE` placeholders only.
 
-The desktop app, `organize-matches`, and `local-rank-data` read the same `.env` locations:
+The desktop app, `organize-matches`, and `local-rank-data` read the same `.env` locations. The desktop app also reads `RIOT_API` from those files:
 
 1. The file named by `LOL_ASSIST_ENV`, if that variable is set
 2. `.env` beside the running executable, including the installed Windows app folder
@@ -167,13 +172,13 @@ The Challenger loader looks for Riot Match-V5 shaped documents:
 | Challenger match details | `matches` | `match_details`, `challenger_matches` |
 | Challenger timelines | `timelines` | `match_timelines` |
 
-Player match collections may still exist in the database. The three screens use the signed-in League client account for your games.
+Player match collections store the local player's Riot Match-V5 games after the first successful fetch. The three screens use the signed-in League client account for identity, then Riot match history for those games.
 
 A document should look like a Riot match or timeline payload, with `metadata.matchId` and `info.participants` / `info.frames`. Collector documents that store the same payload under `match`, `timeline`, or `data` are also read, including when `info` is stored as a JSON string. Collection names can be changed in config.
 
 Stored matches are organized for comparison in `docs/match-data.md`. Unique `matchId` values, patch (`15.24` from `gameVersion`), tracked player-match links, and the `match_participants` comparison rows are what Challenger and same-rank samples read. Run `organize-matches` against `lol_coaching` to deduplicate and build those rows. The Discord database is not part of this app. Your games still come from the signed-in League client.
 
-If the URI is missing or the database cannot be read, your local games still load from the League client. Versus Challenger then says the Challenger data is unavailable.
+If the URI is missing or the database cannot be read, your local games still load from the Riot Games API. Versus Challenger then says the Challenger data is unavailable. Without MongoDB, later launches cannot reuse stored matches and will call the Riot API again.
 
 ## Updates from GitHub Releases
 

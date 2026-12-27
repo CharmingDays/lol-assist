@@ -17,6 +17,7 @@ pub fn dashboard(riot_id: &str, region: &str) -> Dashboard {
             player_matches: 0,
             config_path: None,
             detail: "No MongoDB data source is configured. These screens use labeled example games so the layout can be reviewed.".into(),
+            loading: false,
         },
         last_game: last_game(),
         trends: trends(20),
