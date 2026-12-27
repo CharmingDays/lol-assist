@@ -1,10 +1,11 @@
-import type { ChartPoint, CsChart, DeathMarker, GoldLeadChart } from "./types";
+import type { ChartPoint, CsChart, GoldLeadChart } from "./types";
 
-const CYAN = "#4cc9f0";
-const GOLD = "#d4a24a";
-const GRID = "#243041";
-const MUTED = "#8b95a7";
-const RED = "#ef6b73";
+const CYAN = "#36c5d9";
+const GOLD = "#d9b25f";
+const GRID = "#1c2734";
+const MUTED = "#93a1b3";
+const RED = "#f0776c";
+const FILL = "rgba(54, 197, 217, 0.28)";
 
 export function goldLeadChart(chart: GoldLeadChart): string {
   const width = 420;
@@ -17,12 +18,12 @@ export function goldLeadChart(chart: GoldLeadChart): string {
   const x = (minute: number) => pad.l + (minute / maxX) * innerW;
   const y = (value: number) => pad.t + innerH - (value / maxY) * innerH;
   const path = linePath(chart.points, x, y);
+  const area = areaPath(chart.points, x, y, pad.t + innerH);
   const ticks = maxY === 2000 ? [0, 1000, 2000] : [0, 0.5, 1].map((t) => Math.round(maxY * t));
   const xTicks = [0, 10, 20, 30];
   const deaths = chart.deaths
     .map((death) => `<circle cx="${x(death.minute)}" cy="${y(death.value)}" r="4.5" fill="${RED}" />`)
     .join("");
-  const label = deathLabel(chart.deaths, x, y, pad, innerW, innerH);
 
   return `
     <svg viewBox="0 0 ${width} ${height}" class="chart-svg" role="img" aria-label="Gold lead over opponent">
@@ -36,9 +37,9 @@ export function goldLeadChart(chart: GoldLeadChart): string {
       ${xTicks
         .map((tick) => `<text x="${x(tick)}" y="${height - 12}" text-anchor="middle" fill="${MUTED}" font-size="11">${tick === 30 ? "30 min" : tick}</text>`)
         .join("")}
+      <path d="${area}" fill="${FILL}" />
       <path d="${path}" fill="none" stroke="${CYAN}" stroke-width="2.4" />
       ${deaths}
-      ${label}
     </svg>
   `;
 }
@@ -55,10 +56,13 @@ export function sparkline(series: number[], challengerMid: number): string {
   const y = (value: number) => height - pad - ((value - min) / span) * (height - pad * 2);
   const d = values.map((value, i) => `${i === 0 ? "M" : "L"}${x(i)},${y(value)}`).join(" ");
   const midY = y(challengerMid);
+  const lastX = x(values.length - 1);
+  const lastY = y(values[values.length - 1]);
   return `
     <svg viewBox="0 0 ${width} ${height}" class="spark" aria-hidden="true">
       <line x1="${pad}" y1="${midY}" x2="${width - pad}" y2="${midY}" stroke="${GOLD}" stroke-dasharray="3 4" />
       <path d="${d}" fill="none" stroke="${CYAN}" stroke-width="2" />
+      <circle cx="${lastX}" cy="${lastY}" r="3" fill="${CYAN}" />
     </svg>
   `;
 }
@@ -98,17 +102,15 @@ function linePath(points: ChartPoint[], x: (n: number) => number, y: (n: number)
   return points.map((point, i) => `${i === 0 ? "M" : "L"}${x(point.minute)},${y(point.value)}`).join(" ");
 }
 
-function deathLabel(
-  deaths: DeathMarker[],
+function areaPath(
+  points: ChartPoint[],
   x: (n: number) => number,
   y: (n: number) => number,
-  pad: { l: number; t: number; b: number },
-  innerW: number,
-  innerH: number,
+  baseline: number,
 ): string {
-  if (!deaths.length) return "";
-  const last = deaths[deaths.length - 1];
-  const lx = Math.min(Math.max(x(last.minute) - 18, pad.l), pad.l + innerW - 78);
-  const ly = Math.min(y(Math.min(...deaths.map((death) => death.value))) + 28, pad.t + innerH - 4);
-  return `<text x="${lx}" y="${ly}" fill="${MUTED}" font-size="12">Your deaths</text>`;
+  if (!points.length) return "";
+  const line = linePath(points, x, y);
+  const last = points[points.length - 1];
+  const first = points[0];
+  return `${line} L${x(last.minute)},${baseline} L${x(first.minute)},${baseline} Z`;
 }
