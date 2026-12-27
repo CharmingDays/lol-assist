@@ -151,7 +151,7 @@ async fn build_session(config: &AppConfig) -> SessionCache {
                 config,
                 "League client not running",
                 "lcu-unavailable",
-                "League client is not running. Open League of Legends on this PC and sign in. LoL Coaching reads your finished games from the local client.",
+                "League client is not running. Open League of Legends on this PC and sign in. LoL Assist reads your finished games from the local client.",
                 config_path,
                 false,
                 false,
@@ -556,7 +556,7 @@ pub fn run() {
             asset_data_url
         ])
         .run(tauri::generate_context!())
-        .expect("error while running LoL Coaching");
+        .expect("error while running LoL Assist");
 }
 
 #[cfg(test)]

@@ -125,7 +125,7 @@ function titlebar(label: string) {
   return `
     <header class="titlebar" data-tauri-drag-region>
       <div class="title-left" data-tauri-drag-region>
-        <span class="app-name">LoL Coaching</span>
+        <span class="app-name">LoL Assist</span>
       </div>
       <div class="title-right">
         ${updateChip()}
@@ -531,7 +531,7 @@ function previewDashboard(): Dashboard {
       playerMatches: 0,
       configPath: null,
       detail:
-        "League client is not running. Open League of Legends on this PC and sign in. LoL Coaching reads your finished games from the local client.",
+        "League client is not running. Open League of Legends on this PC and sign in. LoL Assist reads your finished games from the local client.",
     },
     lastGame: {
       champion: "",
@@ -657,7 +657,7 @@ function updateSurface() {
         <div class="update-copy">
           <div class="update-kicker">Ready to restart</div>
           <h2>Version ${escapeHtml(pendingUpdate?.version ?? "")} is installed</h2>
-          <p>Restart LoL Coaching to open the new version. Your games stay on this PC.</p>
+          <p>Restart LoL Assist to open the new version. Your games stay on this PC.</p>
         </div>
         <div class="update-actions">
           <button class="update-install" id="restart-update">Restart now</button>
