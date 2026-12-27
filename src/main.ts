@@ -107,9 +107,9 @@ function titlebar(label: string) {
       </div>
       <div class="title-right">
         <span class="source-label">${escapeHtml(label)}</span>
-        <button class="win-btn" data-win="min" aria-label="Minimize">─</button>
-        <button class="win-btn" data-win="max" aria-label="Maximize">□</button>
-        <button class="win-btn close" data-win="close" aria-label="Close">✕</button>
+        <button class="win-btn" data-win="min" aria-label="Minimize">${iconMin()}</button>
+        <button class="win-btn" data-win="max" aria-label="Maximize">${iconMax()}</button>
+        <button class="win-btn close" data-win="close" aria-label="Close">${iconClose()}</button>
       </div>
     </header>
   `;
@@ -164,11 +164,11 @@ function lastGameHtml(data: Dashboard) {
         <div class="result ${game.won ? "win" : "loss"}">${escapeHtml(game.result)}</div>
         <div class="matchup">${escapeHtml(game.champion)}, ${escapeHtml(game.role)}, against ${escapeHtml(game.opponent)}</div>
         <div class="meta">${escapeHtml(game.queue)}, ${escapeHtml(game.duration)}, ${escapeHtml(game.endedAgo)}</div>
-        <div class="items">${game.items.map((id) => `<img src="${itemSrc(id)}" alt="" onerror="this.style.visibility='hidden'" />`).join("")}</div>
       </div>
       <div class="hero-kda">
         <div class="kda">${escapeHtml(game.kda)}</div>
         <div class="kda-label">kills, deaths, assists</div>
+        <div class="items">${game.items.map((id) => `<img src="${itemSrc(id)}" alt="" onerror="this.style.visibility='hidden'" />`).join("")}</div>
       </div>
       <div class="splash" style="background-image:url('${splashSrc(game.champion)}')"></div>
     </section>
@@ -312,11 +312,9 @@ function versusHtml(view: VersusView) {
         <h2>${escapeHtml(view.summary)}</h2>
         <div class="compare-head">
           <span>Average per game</span>
-          <span>You</span>
-          <span></span>
-          <span>Behind</span>
-          <span>Ahead</span>
-          <span>Challenger</span>
+          <span class="you">You</span>
+          <span class="bar-head"><span>Behind</span><span>Ahead</span></span>
+          <span class="challenger">Challenger</span>
           <span>Difference</span>
         </div>
         ${view.groups
@@ -330,7 +328,8 @@ function versusHtml(view: VersusView) {
               <span>${escapeHtml(row.label)}</span>
               <span class="you">${escapeHtml(row.you)}</span>
               <span class="bar-wrap">
-                <span class="bar ${row.ahead ? "ahead" : "behind"}" style="width:${Math.round(row.bar * 100)}%"></span>
+                <span class="bar-half left">${row.ahead ? "" : `<span class="bar behind" style="width:${Math.round(row.bar * 100)}%"></span>`}</span>
+                <span class="bar-half right">${row.ahead ? `<span class="bar ahead" style="width:${Math.round(row.bar * 100)}%"></span>` : ""}</span>
               </span>
               <span class="challenger">${escapeHtml(row.challenger)}</span>
               <span class="${row.ahead ? "good" : "bad"}">${escapeHtml(row.difference)}</span>
@@ -560,13 +559,22 @@ function escapeHtml(value: string) {
 }
 
 function iconDoc() {
-  return `<svg viewBox="0 0 24 24" class="nav-icon"><path d="M7 3h7l5 5v13H7z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M14 3v5h5" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>`;
+  return `<svg viewBox="0 0 24 24" class="nav-icon"><rect x="6.5" y="4.5" width="11" height="15" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 3.8h6v2.4H9z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9 11h6M9 14.5h4.5" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>`;
 }
 function iconTrend() {
   return `<svg viewBox="0 0 24 24" class="nav-icon"><path d="M4 16l5-5 4 3 7-8" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M15 6h5v5" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>`;
 }
 function iconSwords() {
-  return `<svg viewBox="0 0 24 24" class="nav-icon"><path d="M5 19l6-6M14 5l5 5-9 9H5v-5zM19 19l-6-6M10 5L5 10l3 3" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>`;
+  return `<svg viewBox="0 0 24 24" class="nav-icon"><path d="M8 4h8v2.8a4 4 0 0 1-8 0V4z" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8 5.2H5.4A2.6 2.6 0 0 0 8 8.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M16 5.2h2.6A2.6 2.6 0 0 1 16 8.4" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 10.8v3.2M9.2 20h5.6M10 16.8h4V20h-4z" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>`;
+}
+function iconMin() {
+  return `<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>`;
+}
+function iconMax() {
+  return `<svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2.2" y="2.2" width="7.6" height="7.6" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>`;
+}
+function iconClose() {
+  return `<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.4 2.4l7.2 7.2M9.6 2.4L2.4 9.6" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>`;
 }
 function iconGear() {
   return `<svg viewBox="0 0 24 24" class="gear"><path d="M12 8.5A3.5 3.5 0 1 0 12 15.5 3.5 3.5 0 0 0 12 8.5z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.7a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.5A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.7a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>`;
