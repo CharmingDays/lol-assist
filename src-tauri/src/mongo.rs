@@ -103,6 +103,10 @@ pub async fn load(config: &AppConfig) -> Result<LoadedData> {
     })
 }
 
+pub async fn load_challenger(config: &AppConfig) -> Result<Vec<GameRecord>> {
+    Ok(load(config).await?.challenger_games)
+}
+
 async fn read_docs(collection: &Collection<Document>, limit: i64) -> Result<Vec<Value>> {
     let mut cursor = collection
         .find(doc! {})
@@ -128,7 +132,7 @@ fn pick_collection(existing: &[String], preferred: &str, alternatives: &[&str]) 
     preferred.to_string()
 }
 
-fn index_timelines(docs: &[Value]) -> HashMap<String, Value> {
+pub(crate) fn index_timelines(docs: &[Value]) -> HashMap<String, Value> {
     let mut map = HashMap::new();
     for doc in docs {
         if let Some(id) = match_id(doc) {
@@ -138,7 +142,7 @@ fn index_timelines(docs: &[Value]) -> HashMap<String, Value> {
     map
 }
 
-fn records_from_match(
+pub(crate) fn records_from_match(
     doc: &Value,
     timelines: &HashMap<String, Value>,
     riot_id: Option<&str>,

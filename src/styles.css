@@ -73,6 +73,9 @@ img { display: block; }
 
 .content { padding: 18px 20px 20px; overflow: auto; }
 .boot { padding: 40px; color: var(--muted); }
+.unavailable { max-width: 720px; }
+.unavailable h1 { margin: 0 0 10px; font-size: 28px; }
+.unavailable .lede { color: #c5cedb; line-height: 1.5; }
 
 .hero {
   position: relative;

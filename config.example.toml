@@ -2,9 +2,9 @@
 # config.toml is gitignored. You can also use environment variables.
 
 [player]
+# Optional fallback labels only. The signed-in League client account is the source of truth.
 riot_id = "Kowaii#NA1"
 region = "North America"
-# Optional. If set, matches are found by PUUID instead of Riot ID.
 # puuid = ""
 
 [mongodb]

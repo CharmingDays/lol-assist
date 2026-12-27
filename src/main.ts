@@ -21,26 +21,59 @@ let versusSample = "Last 9 games";
 let pendingUpdate: Update | null = null;
 let updateStatus = "Updates come from GitHub Releases for CharmingDays/lol-assist.";
 let updateBusy = false;
+let lastPhase = "";
+let reloadBusy = false;
+const iconCache = new Map<string, string>();
 
 async function boot() {
-  renderShell("Loading match review…");
+  renderShell("Loading your games from the League client…");
   try {
-    dashboard = await invoke<Dashboard>("load_dashboard");
-    trendRange = dashboard.trends.range;
-    versusChampion = dashboard.versus.champion;
-    versusRole = dashboard.versus.role;
-    versusSample = dashboard.versus.sample;
-    render();
+    await reloadDashboard();
     void checkForUpdates(false);
+    window.setInterval(() => {
+      void watchClient();
+    }, 4000);
   } catch (error) {
     renderShell(`Could not load coaching data. ${String(error)}`);
   }
 }
 
+async function reloadDashboard() {
+  dashboard = await invoke<Dashboard>("load_dashboard");
+  trendRange = dashboard.trends.range || trendRange;
+  versusChampion = dashboard.versus.champion || versusChampion;
+  versusRole = dashboard.versus.role || versusRole;
+  versusSample = dashboard.versus.sample || versusSample;
+  await hydrateIcons(dashboard);
+  render();
+}
+
+async function watchClient() {
+  if (reloadBusy) return;
+  try {
+    const phase = await invoke<string>("client_phase");
+    const becameAvailable = lastPhase === "ClientNotRunning" && phase !== "ClientNotRunning";
+    const gameEnded = isLivePhase(lastPhase) && !isLivePhase(phase);
+    lastPhase = phase;
+    if (becameAvailable || gameEnded || (!dashboard && phase !== "ClientNotRunning")) {
+      reloadBusy = true;
+      await reloadDashboard();
+    }
+  } catch {
+    lastPhase = "ClientNotRunning";
+  } finally {
+    reloadBusy = false;
+  }
+}
+
+function isLivePhase(phase: string) {
+  return phase === "GameStart" || phase === "InProgress" || phase === "Reconnect";
+}
+
 function renderShell(message: string) {
   app!.innerHTML = `
     <div class="window">
-      ${titlebar("Example data")}
+      ${titlebar("League client")}
       <div class="boot">${message}</div>
     </div>
   `;
@@ -106,27 +139,38 @@ function navItem(id: Screen, label: string, icon: string) {
 }
 
 function screenHtml(data: Dashboard) {
+  if (data.status.source !== "lcu") return unavailableHtml(data);
   if (screen === "trends") return trendsHtml(data.trends);
   if (screen === "versus") return versusHtml(data.versus);
   return lastGameHtml(data);
+}
+
+function unavailableHtml(data: Dashboard) {
+  return `
+    <section class="panel unavailable">
+      <h1>${escapeHtml(data.status.sourceLabel)}</h1>
+      <p class="lede">${escapeHtml(data.status.detail)}</p>
+      <p class="muted">This window checks the League client again automatically. Example games are not shown as your match history.</p>
+    </section>
+  `;
 }
 
 function lastGameHtml(data: Dashboard) {
   const game = data.lastGame;
   return `
     <section class="hero">
-      <img class="champ-portrait" src="/champions/${game.champion}.png" alt="${escapeHtml(game.champion)}" />
+      <img class="champ-portrait" src="${champSrc(game.champion)}" alt="${escapeHtml(game.champion)}" onerror="this.style.visibility='hidden'" />
       <div class="hero-copy">
         <div class="result ${game.won ? "win" : "loss"}">${escapeHtml(game.result)}</div>
         <div class="matchup">${escapeHtml(game.champion)}, ${escapeHtml(game.role)}, against ${escapeHtml(game.opponent)}</div>
         <div class="meta">${escapeHtml(game.queue)}, ${escapeHtml(game.duration)}, ${escapeHtml(game.endedAgo)}</div>
-        <div class="items">${game.items.map((id) => `<img src="/items/${id}.png" alt="" />`).join("")}</div>
+        <div class="items">${game.items.map((id) => `<img src="${itemSrc(id)}" alt="" onerror="this.style.visibility='hidden'" />`).join("")}</div>
       </div>
       <div class="hero-kda">
         <div class="kda">${escapeHtml(game.kda)}</div>
         <div class="kda-label">kills, deaths, assists</div>
       </div>
-      <div class="splash" style="background-image:url('/splash/${game.champion}.jpg')"></div>
+      <div class="splash" style="background-image:url('${splashSrc(game.champion)}')"></div>
     </section>
     <section class="stat-row">
       ${game.stats
@@ -220,7 +264,7 @@ function trendsHtml(view: TrendsView) {
               .map(
                 (game) => `
               <tr>
-                <td class="champ-cell"><img src="/champions/${game.champion}.png" alt="" />${escapeHtml(game.champion)}</td>
+                <td class="champ-cell"><img src="${champSrc(game.champion)}" alt="" onerror="this.style.visibility='hidden'" />${escapeHtml(game.champion)}</td>
                 <td class="${game.won ? "win" : "loss"}">${escapeHtml(game.result)}</td>
                 <td>${escapeHtml(game.kda)}</td>
                 <td>${escapeHtml(game.csPerMin)}</td>
@@ -334,7 +378,7 @@ function settingsPanel(data: Dashboard) {
         <p><strong>Data source</strong><br />${escapeHtml(data.status.sourceLabel)}</p>
         <p class="muted">${escapeHtml(data.status.detail)}</p>
         <p class="muted">Config file: ${escapeHtml(data.status.configPath ?? "not found, using defaults")}</p>
-        <p class="muted">Set MONGODB_URI or copy config.example.toml to config.toml. The app never needs a Riot API key to open.</p>
+        <p class="muted">Your games come from the League client on this PC. Challenger matches come from MongoDB. The app never needs a Riot API key, and it does not show the client password.</p>
         <p><strong>Updates</strong><br />${escapeHtml(updateStatus)}</p>
         <div class="settings-actions">
           <button class="primary" id="check-updates" ${updateBusy ? "disabled" : ""}>Check for updates</button>
@@ -469,6 +513,42 @@ async function installPendingUpdate() {
     updateBusy = false;
     render();
   }
+}
+
+async function hydrateIcons(data: Dashboard) {
+  if (data.status.source !== "lcu") return;
+  const champions = new Set<string>([data.lastGame.champion, data.lastGame.opponent, ...data.trends.games.map((game) => game.champion), ...data.versus.champions]);
+  const items = new Set<number>(data.lastGame.items);
+  await Promise.all([
+    ...[...champions].filter(Boolean).flatMap((champion) => [
+      cacheIcon("champion", champion),
+      cacheIcon("splash", champion),
+    ]),
+    ...[...items].map((id) => cacheIcon("item", String(id))),
+  ]);
+}
+
+async function cacheIcon(kind: string, key: string) {
+  const cacheKey = `${kind}:${key}`;
+  if (iconCache.has(cacheKey)) return;
+  try {
+    const url = await invoke<string>("asset_data_url", { kind, key });
+    iconCache.set(cacheKey, url);
+  } catch {
+    // Bundled example portraits remain as a fallback for the few local files.
+  }
+}
+
+function champSrc(champion: string) {
+  return iconCache.get(`champion:${champion}`) ?? `/champions/${champion}.png`;
+}
+
+function itemSrc(id: number) {
+  return iconCache.get(`item:${id}`) ?? `/items/${id}.png`;
+}
+
+function splashSrc(champion: string) {
+  return iconCache.get(`splash:${champion}`) ?? `/splash/${champion}.jpg`;
 }
 
 function escapeHtml(value: string) {

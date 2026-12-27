@@ -1,0 +1,110 @@
+{
+  "gameId": 501,
+  "platformId": "NA1",
+  "gameCreation": 1798340000000,
+  "gameDuration": 1902,
+  "queueId": 420,
+  "gameMode": "CLASSIC",
+  "participants": [
+    {
+      "participantId": 1,
+      "teamId": 100,
+      "championId": 103,
+      "stats": {
+        "win": true,
+        "kills": 8,
+        "deaths": 3,
+        "assists": 11,
+        "totalMinionsKilled": 220,
+        "neutralMinionsKilled": 21,
+        "goldEarned": 13470,
+        "visionScore": 19,
+        "totalDamageDealtToChampions": 24800,
+        "visionWardsBoughtInGame": 2,
+        "item0": 6655,
+        "item1": 3020,
+        "item2": 4645,
+        "item3": 3157,
+        "item4": 3089,
+        "item5": 3135,
+        "item6": 3363
+      },
+      "timeline": { "lane": "MIDDLE", "role": "SOLO" }
+    },
+    {
+      "participantId": 2,
+      "teamId": 100,
+      "championId": 64,
+      "stats": {
+        "win": true,
+        "kills": 4,
+        "deaths": 4,
+        "assists": 12,
+        "totalMinionsKilled": 40,
+        "neutralMinionsKilled": 140,
+        "goldEarned": 11200,
+        "visionScore": 28,
+        "totalDamageDealtToChampions": 14100,
+        "item0": 6692,
+        "item1": 0,
+        "item2": 0,
+        "item3": 0,
+        "item4": 0,
+        "item5": 0
+      },
+      "timeline": { "lane": "JUNGLE", "role": "NONE" }
+    },
+    {
+      "participantId": 6,
+      "teamId": 200,
+      "championId": 134,
+      "stats": {
+        "win": false,
+        "kills": 5,
+        "deaths": 6,
+        "assists": 4,
+        "totalMinionsKilled": 198,
+        "neutralMinionsKilled": 12,
+        "goldEarned": 12110,
+        "visionScore": 16,
+        "totalDamageDealtToChampions": 20100,
+        "item0": 6655,
+        "item1": 0,
+        "item2": 0,
+        "item3": 0,
+        "item4": 0,
+        "item5": 0
+      },
+      "timeline": { "lane": "MIDDLE", "role": "SOLO" }
+    }
+  ],
+  "participantIdentities": [
+    {
+      "participantId": 1,
+      "player": {
+        "puuid": "puuid-kowaii",
+        "gameName": "Kowaii",
+        "tagLine": "NA1",
+        "summonerName": "Kowaii"
+      }
+    },
+    {
+      "participantId": 2,
+      "player": {
+        "puuid": "puuid-ally",
+        "gameName": "Ally",
+        "tagLine": "NA1",
+        "summonerName": "Ally"
+      }
+    },
+    {
+      "participantId": 6,
+      "player": {
+        "puuid": "puuid-syndra",
+        "gameName": "Rival",
+        "tagLine": "NA1",
+        "summonerName": "Rival"
+      }
+    }
+  ]
+}
