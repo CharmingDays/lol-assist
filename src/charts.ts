@@ -1,4 +1,4 @@
-import type { ChartPoint, CsChart, GoldLeadChart } from "./types";
+import type { ChartPoint, CsChart, GoldLeadChart, StatGraph } from "./types";
 
 const CYAN = "#36c5d9";
 const GOLD = "#d9b25f";
@@ -90,12 +90,43 @@ export function csChart(chart: CsChart): string {
       ${[0, 10, 20, 30]
         .map((tick) => `<text x="${x(tick)}" y="${height - 10}" text-anchor="middle" fill="${MUTED}" font-size="11">${tick === 30 ? "30 min" : tick}</text>`)
         .join("")}
-      <path d="${linePath(chart.challenger, x, y)}" fill="none" stroke="${GOLD}" stroke-width="2.3" />
+      ${chart.challenger.length ? `<path d="${linePath(chart.challenger, x, y)}" fill="none" stroke="${GOLD}" stroke-width="2.3" />` : ""}
       <path d="${linePath(chart.you, x, y)}" fill="none" stroke="${CYAN}" stroke-width="2.3" />
-      <text x="${x(30) - 6}" y="${y(chart.challengerEnd) - 8}" text-anchor="end" fill="${GOLD}" font-size="11">Challenger ${Math.round(chart.challengerEnd)}</text>
+      ${chart.challenger.length ? `<text x="${x(30) - 6}" y="${y(chart.challengerEnd) - 8}" text-anchor="end" fill="${GOLD}" font-size="11">Challenger ${Math.round(chart.challengerEnd)}</text>` : `<text x="${x(30) - 6}" y="${pad.t + 12}" text-anchor="end" fill="${GOLD}" font-size="11">Challenger unavailable</text>`}
       <text x="${x(30) - 6}" y="${y(chart.youEnd) + 16}" text-anchor="end" fill="${CYAN}" font-size="11">You ${Math.round(chart.youEnd)}</text>
     </svg>
   `;
+}
+
+export function statCompareChart(graph: StatGraph, label: string): string {
+  const max = Math.max(graph.max || 0, 0.01);
+  const rows = graph.bars
+    .map((bar) => {
+      const width =
+        bar.available && bar.value !== null
+          ? Math.max(4, Math.min(100, (Math.max(bar.value, 0) / max) * 100))
+          : 0;
+      const value = bar.available ? bar.display : "—";
+      const fill = bar.available
+        ? `<span class="stat-bar-fill ${escapeXml(bar.key)}" style="width:${width}%"></span>`
+        : "";
+      return `
+        <div class="stat-bar-row ${bar.available ? "" : "missing"}">
+          <span class="stat-bar-label">${escapeXml(bar.label)}</span>
+          <span class="stat-bar-track ${bar.available ? "" : "empty"}">${fill}</span>
+          <span class="stat-bar-value ${escapeXml(bar.key)}">${escapeXml(value)}</span>
+        </div>`;
+    })
+    .join("");
+  return `<div class="stat-chart" role="img" aria-label="${escapeXml(label)} comparison">${rows}</div>`;
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
 }
 
 function linePath(points: ChartPoint[], x: (n: number) => number, y: (n: number) => number): string {

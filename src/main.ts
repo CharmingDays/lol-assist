@@ -2,7 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
-import { csChart, goldLeadChart, sparkline } from "./charts";
+import { csChart, goldLeadChart, sparkline, statCompareChart } from "./charts";
+import { killDeathMapHtml } from "./minimap";
 import type { Dashboard, Screen, TrendsView, VersusView } from "./types";
 import "./styles.css";
 
@@ -46,6 +47,14 @@ async function boot() {
   if (preview) {
     dashboard = previewDashboard();
     applyUpdatePreview(preview);
+    render();
+    return;
+  }
+  const lastPreview = import.meta.env.DEV
+    ? new URLSearchParams(window.location.search).get("lastGamePreview")
+    : "";
+  if (lastPreview) {
+    dashboard = await lastGamePreviewDashboard(lastPreview);
     render();
     return;
   }
@@ -225,10 +234,12 @@ function lastGameHtml(data: Dashboard) {
           <div class="stat-label">${escapeHtml(stat.label)}</div>
           <div class="stat-value">${escapeHtml(stat.value)} <span>${escapeHtml(stat.detail)}</span></div>
           <div class="stat-compare ${stat.tone}">${escapeHtml(stat.comparison)}</div>
+          ${stat.graph ? statCompareChart(stat.graph, stat.label) : ""}
         </article>`,
         )
         .join("")}
     </section>
+    ${game.comparisonNote ? `<p class="compare-note">${escapeHtml(game.comparisonNote)}</p>` : ""}
     <section class="split">
       <article class="panel review">
         <h2>${escapeHtml(game.summaryTitle)}</h2>
@@ -252,19 +263,8 @@ function lastGameHtml(data: Dashboard) {
           ${goldLeadChart(game.goldLead)}
         </article>
         <article class="panel">
-          <h3>Key moments</h3>
-          <ul class="moments">
-            ${game.keyMoments
-              .map(
-                (moment) => `
-              <li>
-                <span class="moment-time">${escapeHtml(moment.time)}</span>
-                <span class="dot ${moment.tone}"></span>
-                <span>${escapeHtml(moment.text)}</span>
-              </li>`,
-              )
-              .join("")}
-          </ul>
+          <h3>Kills and deaths</h3>
+          ${killDeathMapHtml(game.killDeathMap ?? { markers: [], unplotted: 0 })}
         </article>
       </div>
     </section>
@@ -542,6 +542,23 @@ function updatePreviewName() {
   return new URLSearchParams(window.location.search).get("updatePreview") ?? "";
 }
 
+async function lastGamePreviewDashboard(kind: string): Promise<Dashboard> {
+  const file = kind === "missing" ? "/last-game-preview-missing.json" : "/last-game-preview.json";
+  const lastGame = await fetch(file).then((response) => response.json());
+  const base = previewDashboard();
+  return {
+    ...base,
+    player: { riotId: "Kowaii#NA1", region: "North America" },
+    status: {
+      ...base.status,
+      source: "lcu",
+      sourceLabel: "Local player",
+      detail: "Preview of the Last game comparison graphs.",
+    },
+    lastGame,
+  };
+}
+
 function previewDashboard(): Dashboard {
   return {
     player: { riotId: "Summoner#NA1", region: "North America" },
@@ -568,11 +585,12 @@ function previewDashboard(): Dashboard {
       kda: "",
       items: [],
       stats: [],
+      comparisonNote: null,
       summaryTitle: "",
       summaryBody: "",
       takeaways: [],
       goldLead: { points: [], deaths: [], yMax: 1 },
-      keyMoments: [],
+      killDeathMap: { markers: [], unplotted: 0 },
     },
     trends: {
       title: "",

@@ -4,7 +4,7 @@ Personal League of Legends post-game coaching desktop app for Kowaii. Feedback i
 
 The window has three screens:
 
-- **Last game** — review of the match that just ended
+- **Last game** — review of the match that just ended, including a Summoner's Rift map of your kills and deaths
 - **Trends** — recent games, with Last 10 / Last 20 / Last 50
 - **Versus Challenger** — your champion sample beside stored Challenger games
 
@@ -169,7 +169,7 @@ The Challenger loader looks for Riot Match-V5 shaped documents:
 
 Player match collections may still exist in the database. The three screens use the signed-in League client account for your games.
 
-A document should look like a Riot match or timeline payload, with `metadata.matchId` and `info.participants` / `info.frames`. Collection names can be changed in config.
+A document should look like a Riot match or timeline payload, with `metadata.matchId` and `info.participants` / `info.frames`. Collector documents that store the same payload under `match`, `timeline`, or `data` are also read, including when `info` is stored as a JSON string. Collection names can be changed in config.
 
 Stored matches are organized for comparison in `docs/match-data.md`. Unique `matchId` values, patch (`15.24` from `gameVersion`), tracked player-match links, and the `match_participants` comparison rows are what Challenger and same-rank samples read. Run `organize-matches` against `lol_coaching` to deduplicate and build those rows. The Discord database is not part of this app. Your games still come from the signed-in League client.
 
@@ -249,4 +249,4 @@ Upload the installer, the `.sig` file, and `latest.json` to the GitHub Release. 
 - `docs/match-data.md` — how stored matches are organized for patch-aware comparisons
 - `crates/lol-api/` — shared LCU client, Riot Games API client, and local rank-data crawler
 - `config.example.toml` — local config template
-- `public/` — champion, item, and splash images used by the example screens
+- `public/` — champion, item, splash, and Summoner's Rift minimap images used by the screens

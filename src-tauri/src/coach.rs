@@ -5,13 +5,8 @@ use chrono::{Local, TimeZone};
 pub fn last_game_review(games: &[GameRecord], challenger: &[GameRecord]) -> Option<LastGameReview> {
     let game = games.first()?;
     let avg = averages(games);
-    let chall = averages(
-        &challenger
-            .iter()
-            .filter(|row| row.champion.eq_ignore_ascii_case(&game.champion))
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
+    let chall_games = challenger_sample(challenger, &game.champion, &game.role);
+    let chall = averages(&chall_games);
     let cs_min = per_min(game.cs as f64, game.duration_secs);
     let gold_min = per_min(game.gold as f64, game.duration_secs);
     let vision_min = per_min(game.vision as f64, game.duration_secs);
@@ -21,6 +16,8 @@ pub fn last_game_review(games: &[GameRecord], challenger: &[GameRecord]) -> Opti
     } else {
         game.kills + game.assists
     };
+    let lane = lane_opponent(game);
+    let enemy = enemy_team_averages(game);
 
     let mut takeaways = Vec::new();
     if game
@@ -91,16 +88,23 @@ pub fn last_game_review(games: &[GameRecord], challenger: &[GameRecord]) -> Opti
         title: "Buy two control wards before 15 minutes".into(),
         body: if chall.games > 0 {
             format!(
-                "You bought {} this game. Challenger {} players average {:.1} a game.",
-                game.control_wards, game.champion, chall.control_wards
+                "You bought {} this game. Challenger {} {} players average {:.1} a game.",
+                game.control_wards,
+                game.champion,
+                role_label(&game.role),
+                chall.control_wards
             )
         } else {
             format!(
-                "You bought {} this game. Challenger comparison needs the stored MongoDB matches.",
-                game.control_wards
+                "You bought {} this game. Challenger data for {} {} is unavailable.",
+                game.control_wards,
+                game.champion,
+                role_label(&game.role)
             )
         },
     });
+
+    let missing_note = comparison_missing_note(game, lane, enemy.as_ref(), chall.games);
 
     Some(LastGameReview {
         result: if game.won {
@@ -117,6 +121,7 @@ pub fn last_game_review(games: &[GameRecord], challenger: &[GameRecord]) -> Opti
         ended_ago: ended_ago(game.ended_at_ms),
         kda: format!("{} / {} / {}", game.kills, game.deaths, game.assists),
         items: game.items.clone(),
+        comparison_note: missing_note.clone(),
         stats: vec![
             StatCard {
                 label: "KDA ratio".into(),
@@ -124,6 +129,17 @@ pub fn last_game_review(games: &[GameRecord], challenger: &[GameRecord]) -> Opti
                 detail: format!("{} / {} / {}", game.kills, game.deaths, game.assists),
                 comparison: delta_text(kda - avg.kda, "your average", false),
                 tone: tone_higher(kda, avg.kda),
+                graph: comparison_graph(
+                    kda,
+                    avg.kda,
+                    lane.map(|row| kda_ratio(row.kills, row.deaths, row.assists)),
+                    enemy.as_ref().map(|row| row.kda),
+                    (chall.games > 0).then_some(chall.kda),
+                    lane.map(|row| row.champion.as_str())
+                        .unwrap_or(game.opponent.as_str()),
+                    format_one,
+                    missing_note.clone(),
+                ),
             },
             StatCard {
                 label: "CS".into(),
@@ -131,6 +147,17 @@ pub fn last_game_review(games: &[GameRecord], challenger: &[GameRecord]) -> Opti
                 detail: format!("{:.1} per min", cs_min),
                 comparison: delta_text(cs_min - avg.cs_min, "per min average", true),
                 tone: tone_higher(cs_min, avg.cs_min),
+                graph: comparison_graph(
+                    cs_min,
+                    avg.cs_min,
+                    lane.map(|row| per_min(row.cs as f64, game.duration_secs)),
+                    enemy.as_ref().map(|row| row.cs_min),
+                    (chall.games > 0).then_some(chall.cs_min),
+                    lane.map(|row| row.champion.as_str())
+                        .unwrap_or(game.opponent.as_str()),
+                    |value| format!("{value:.1}"),
+                    missing_note.clone(),
+                ),
             },
             StatCard {
                 label: "Gold".into(),
@@ -138,6 +165,17 @@ pub fn last_game_review(games: &[GameRecord], challenger: &[GameRecord]) -> Opti
                 detail: format!("{:.0} per min", gold_min),
                 comparison: delta_text(gold_min - avg.gold_min, "per min average", true),
                 tone: tone_higher(gold_min, avg.gold_min),
+                graph: comparison_graph(
+                    gold_min,
+                    avg.gold_min,
+                    lane.map(|row| per_min(row.gold as f64, game.duration_secs)),
+                    enemy.as_ref().map(|row| row.gold_min),
+                    (chall.games > 0).then_some(chall.gold_min),
+                    lane.map(|row| row.champion.as_str())
+                        .unwrap_or(game.opponent.as_str()),
+                    |value| format!("{value:.0}"),
+                    missing_note.clone(),
+                ),
             },
             StatCard {
                 label: "Vision score".into(),
@@ -145,6 +183,17 @@ pub fn last_game_review(games: &[GameRecord], challenger: &[GameRecord]) -> Opti
                 detail: format!("{:.2} per min", vision_min),
                 comparison: delta_text(vision_min - avg.vision_min, "per min average", true),
                 tone: tone_higher(vision_min, avg.vision_min),
+                graph: comparison_graph(
+                    vision_min,
+                    avg.vision_min,
+                    lane.map(|row| per_min(row.vision as f64, game.duration_secs)),
+                    enemy.as_ref().map(|row| row.vision_min),
+                    (chall.games > 0).then_some(chall.vision_min),
+                    lane.map(|row| row.champion.as_str())
+                        .unwrap_or(game.opponent.as_str()),
+                    |value| format!("{value:.2}"),
+                    missing_note.clone(),
+                ),
             },
             StatCard {
                 label: "Kill participation".into(),
@@ -156,14 +205,171 @@ pub fn last_game_review(games: &[GameRecord], challenger: &[GameRecord]) -> Opti
                 ),
                 comparison: delta_points(game.kill_participation - avg.kill_participation),
                 tone: tone_higher(game.kill_participation, avg.kill_participation),
+                graph: comparison_graph(
+                    game.kill_participation * 100.0,
+                    avg.kill_participation * 100.0,
+                    lane.map(|row| row.kill_participation * 100.0),
+                    enemy.as_ref().map(|row| row.kill_participation * 100.0),
+                    (chall.games > 0).then_some(chall.kill_participation * 100.0),
+                    lane.map(|row| row.champion.as_str())
+                        .unwrap_or(game.opponent.as_str()),
+                    |value| format!("{value:.0}%"),
+                    missing_note,
+                ),
             },
         ],
         summary_title: summary_title(game),
         summary_body: summary_body(game),
         takeaways,
         gold_lead: gold_chart(game),
-        key_moments: key_moments(game),
+        kill_death_map: crate::minimap::kill_death_map(&game.kill_events, &game.death_events),
     })
+}
+
+fn challenger_sample(challenger: &[GameRecord], champion: &str, role: &str) -> Vec<GameRecord> {
+    challenger
+        .iter()
+        .filter(|row| {
+            row.champion.eq_ignore_ascii_case(champion) && role_title(&row.role) == role_title(role)
+        })
+        .cloned()
+        .collect()
+}
+
+fn lane_opponent(game: &GameRecord) -> Option<&ParticipantLine> {
+    game.enemies
+        .iter()
+        .find(|enemy| role_title(&enemy.role) == role_title(&game.role))
+        .or_else(|| {
+            game.enemies
+                .iter()
+                .find(|enemy| enemy.champion.eq_ignore_ascii_case(&game.opponent))
+        })
+}
+
+#[derive(Clone)]
+struct EnemyTeamAverages {
+    kda: f64,
+    cs_min: f64,
+    gold_min: f64,
+    vision_min: f64,
+    kill_participation: f64,
+}
+
+fn enemy_team_averages(game: &GameRecord) -> Option<EnemyTeamAverages> {
+    if game.enemies.is_empty() {
+        return None;
+    }
+    let n = game.enemies.len() as f64;
+    let mut avg = EnemyTeamAverages {
+        kda: 0.0,
+        cs_min: 0.0,
+        gold_min: 0.0,
+        vision_min: 0.0,
+        kill_participation: 0.0,
+    };
+    for enemy in &game.enemies {
+        avg.kda += kda_ratio(enemy.kills, enemy.deaths, enemy.assists);
+        avg.cs_min += per_min(enemy.cs as f64, game.duration_secs);
+        avg.gold_min += per_min(enemy.gold as f64, game.duration_secs);
+        avg.vision_min += per_min(enemy.vision as f64, game.duration_secs);
+        avg.kill_participation += enemy.kill_participation;
+    }
+    avg.kda /= n;
+    avg.cs_min /= n;
+    avg.gold_min /= n;
+    avg.vision_min /= n;
+    avg.kill_participation /= n;
+    Some(avg)
+}
+
+fn comparison_missing_note(
+    game: &GameRecord,
+    lane: Option<&ParticipantLine>,
+    enemy: Option<&EnemyTeamAverages>,
+    challenger_games: usize,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if lane.is_none() {
+        parts.push(format!("{} lane stats unavailable", game.opponent));
+    }
+    if enemy.is_none() {
+        parts.push("Enemy team stats unavailable".into());
+    }
+    if challenger_games == 0 {
+        parts.push(format!(
+            "Challenger {} {} data unavailable",
+            game.champion,
+            role_label(&game.role)
+        ));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(". "))
+    }
+}
+
+fn comparison_graph(
+    you: f64,
+    average: f64,
+    lane: Option<f64>,
+    enemy: Option<f64>,
+    challenger: Option<f64>,
+    lane_label: &str,
+    format_value: impl Fn(f64) -> String,
+    missing_note: Option<String>,
+) -> StatGraph {
+    let bars = vec![
+        available_bar("you", "You", you, &format_value),
+        available_bar("average", "Your average", average, &format_value),
+        optional_bar("lane", lane_label, lane, &format_value),
+        optional_bar("enemy", "Enemy team", enemy, &format_value),
+        optional_bar("challenger", "Challenger", challenger, &format_value),
+    ];
+    let max = bars
+        .iter()
+        .filter_map(|bar| bar.value)
+        .fold(0.0_f64, f64::max)
+        * 1.12;
+    StatGraph {
+        max: max.max(0.01),
+        bars,
+        missing_note,
+    }
+}
+
+fn available_bar(
+    key: &str,
+    label: &str,
+    value: f64,
+    format_value: &impl Fn(f64) -> String,
+) -> StatBar {
+    StatBar {
+        key: key.into(),
+        label: label.into(),
+        value: Some(value),
+        display: format_value(value),
+        available: true,
+    }
+}
+
+fn optional_bar(
+    key: &str,
+    label: &str,
+    value: Option<f64>,
+    format_value: &impl Fn(f64) -> String,
+) -> StatBar {
+    match value {
+        Some(value) => available_bar(key, label, value, format_value),
+        None => StatBar {
+            key: key.into(),
+            label: label.into(),
+            value: None,
+            display: "Unavailable".into(),
+            available: false,
+        },
+    }
 }
 
 pub fn trends_view(games: &[GameRecord], challenger: &[GameRecord], range: u32) -> TrendsView {
@@ -274,6 +480,7 @@ pub fn versus_view(
         champion
     };
     let role = if role.is_empty() { "Mid lane" } else { role };
+    let role = role_title(role);
     let sample = if sample.is_empty() {
         "Last 9 games"
     } else {
@@ -302,7 +509,8 @@ pub fn versus_view(
         .collect();
     let you_avg = averages(&you);
     let them_avg = averages(&them);
-    let groups = compare_groups(&you_avg, &them_avg);
+    let challenger_ready = them_avg.games > 0;
+    let groups = compare_groups(&you_avg, &them_avg, challenger_ready);
     let ahead = groups
         .iter()
         .flat_map(|group| group.rows.iter())
@@ -322,7 +530,7 @@ pub fn versus_view(
     }
 
     VersusView {
-        title: format!("{champion} mid, you and Challenger"),
+        title: format!("{champion} {}, you and Challenger", role_heading(&role)),
         subtitle: if them.is_empty() {
             format!(
                 "Your last {} {champion} games. Challenger comparison needs the MongoDB match data.",
@@ -341,7 +549,7 @@ pub fn versus_view(
             format!("You are ahead in {ahead} stats and behind in {behind}")
         },
         champion: champion.into(),
-        role: role.into(),
+        role: role.clone(),
         sample: sample.into(),
         champions,
         roles: vec![
@@ -358,7 +566,14 @@ pub fn versus_view(
         ],
         groups,
         cs_chart: cs_chart(&you, &them),
-        start_notes: start_notes(&you_avg, &them_avg),
+        start_notes: start_notes(&you_avg, &them_avg, challenger_ready),
+    }
+}
+
+fn role_heading(role: &str) -> String {
+    match role_title(role).as_str() {
+        "Mid lane" => "mid".into(),
+        other => other.to_lowercase(),
     }
 }
 
@@ -422,7 +637,7 @@ fn averages(games: &[GameRecord]) -> Averages {
     avg
 }
 
-fn compare_groups(you: &Averages, them: &Averages) -> Vec<CompareGroup> {
+fn compare_groups(you: &Averages, them: &Averages, challenger_ready: bool) -> Vec<CompareGroup> {
     vec![
         CompareGroup {
             title: "Farming and gold".into(),
@@ -433,9 +648,24 @@ fn compare_groups(you: &Averages, them: &Averages) -> Vec<CompareGroup> {
                     them.cs_at_10,
                     false,
                     false,
+                    challenger_ready,
                 ),
-                compare_row("CS per minute", you.cs_min, them.cs_min, false, false),
-                compare_row("Gold per minute", you.gold_min, them.gold_min, false, false),
+                compare_row(
+                    "CS per minute",
+                    you.cs_min,
+                    them.cs_min,
+                    false,
+                    false,
+                    challenger_ready,
+                ),
+                compare_row(
+                    "Gold per minute",
+                    you.gold_min,
+                    them.gold_min,
+                    false,
+                    false,
+                    challenger_ready,
+                ),
             ],
         },
         CompareGroup {
@@ -447,6 +677,7 @@ fn compare_groups(you: &Averages, them: &Averages) -> Vec<CompareGroup> {
                     them.damage_share * 100.0,
                     true,
                     false,
+                    challenger_ready,
                 ),
                 compare_row(
                     "Kill participation",
@@ -454,9 +685,10 @@ fn compare_groups(you: &Averages, them: &Averages) -> Vec<CompareGroup> {
                     them.kill_participation * 100.0,
                     true,
                     false,
+                    challenger_ready,
                 ),
-                compare_row("KDA ratio", you.kda, them.kda, false, false),
-                compare_row("Deaths", you.deaths, them.deaths, false, true),
+                compare_row("KDA ratio", you.kda, them.kda, false, false, challenger_ready),
+                compare_row("Deaths", you.deaths, them.deaths, false, true, challenger_ready),
             ],
         },
         CompareGroup {
@@ -468,6 +700,7 @@ fn compare_groups(you: &Averages, them: &Averages) -> Vec<CompareGroup> {
                     them.vision_min,
                     false,
                     false,
+                    challenger_ready,
                 ),
                 compare_row(
                     "Control wards bought",
@@ -475,6 +708,7 @@ fn compare_groups(you: &Averages, them: &Averages) -> Vec<CompareGroup> {
                     them.control_wards,
                     false,
                     false,
+                    challenger_ready,
                 ),
             ],
         },
@@ -487,7 +721,18 @@ fn compare_row(
     them: f64,
     percent_value: bool,
     lower_better: bool,
+    challenger_ready: bool,
 ) -> CompareRow {
+    if !challenger_ready {
+        return CompareRow {
+            label: label.into(),
+            you: format_compare_value(label, you, percent_value),
+            challenger: "—".into(),
+            difference: "—".into(),
+            bar: 0.0,
+            ahead: false,
+        };
+    }
     let ahead = if lower_better {
         you <= them
     } else {
@@ -543,7 +788,11 @@ fn format_compare_value(label: &str, value: f64, percent_value: bool) -> String 
 
 fn cs_chart(you: &[GameRecord], them: &[GameRecord]) -> CsChart {
     let you_curve = average_curve(you);
-    let them_curve = average_curve(them);
+    let them_curve = if them.is_empty() {
+        Vec::new()
+    } else {
+        average_curve(them)
+    };
     let you_end = you_curve.last().map(|pt| pt.value).unwrap_or(0.0);
     let challenger_end = them_curve.last().map(|pt| pt.value).unwrap_or(0.0);
     CsChart {
@@ -584,7 +833,35 @@ fn value_at(curve: &[ChartPoint], minute: f64) -> Option<f64> {
         .map(|point| point.value)
 }
 
-fn start_notes(you: &Averages, them: &Averages) -> Vec<StartNote> {
+fn start_notes(you: &Averages, them: &Averages, challenger_ready: bool) -> Vec<StartNote> {
+    if !challenger_ready {
+        return vec![
+            StartNote {
+                tone: "next".into(),
+                title: "Control wards".into(),
+                body: format!(
+                    "You buy {:.1} a game. Challenger comparison needs stored match data for this champion and role.",
+                    you.control_wards
+                ),
+            },
+            StartNote {
+                tone: "fix".into(),
+                title: "First 10 minutes of farm".into(),
+                body: format!(
+                    "You average {:.0} CS at 10 minutes. Challenger games for this champion and role are not available.",
+                    you.cs_at_10
+                ),
+            },
+            StartNote {
+                tone: "keep".into(),
+                title: "Keep fighting the way you do".into(),
+                body: format!(
+                    "You deal {:.1}% of your team's damage. Challenger damage share is unavailable until those matches load.",
+                    you.damage_share * 100.0
+                ),
+            },
+        ];
+    }
     vec![
         StartNote {
             tone: "next".into(),
@@ -729,47 +1006,6 @@ fn gold_chart(game: &GameRecord) -> GoldLeadChart {
         deaths,
         y_max,
     }
-}
-
-fn key_moments(game: &GameRecord) -> Vec<KeyMoment> {
-    let mut moments = Vec::new();
-    if let Some(minute) = game.first_kill_minute {
-        moments.push(KeyMoment {
-            time: format_clock(minute),
-            tone: "good".into(),
-            text: format!("First kill on {}", game.opponent),
-        });
-    }
-    if let Some(text) = &game.dragon_fight {
-        moments.push(KeyMoment {
-            time: "".into(),
-            tone: "good".into(),
-            text: text.clone(),
-        });
-    }
-    for minute in &game.death_minutes {
-        moments.push(KeyMoment {
-            time: format_clock(*minute),
-            tone: "bad".into(),
-            text: "Died".into(),
-        });
-    }
-    if moments.is_empty() {
-        moments.push(KeyMoment {
-            time: format_duration(game.duration_secs),
-            tone: if game.won {
-                "good".into()
-            } else {
-                "bad".into()
-            },
-            text: if game.won {
-                "Game won".into()
-            } else {
-                "Game lost".into()
-            },
-        });
-    }
-    moments
 }
 
 fn summary_title(game: &GameRecord) -> String {
@@ -933,6 +1169,55 @@ mod tests {
             wards_before_deaths: vec![],
             first_kill_minute: None,
             dragon_fight: None,
+            enemies: Vec::new(),
+            kill_events: vec![],
+            death_events: vec![],
+        }
+    }
+
+    fn game(champion: &str, role: &str, cs: i32, cs_at_10: i32) -> GameRecord {
+        GameRecord {
+            match_id: format!("{champion}-{role}-{cs}"),
+            champion: champion.into(),
+            opponent: "Jinx".into(),
+            role: role.into(),
+            queue: "Ranked Solo/Duo".into(),
+            won: true,
+            kills: 6,
+            deaths: 2,
+            assists: 7,
+            cs,
+            gold: 13000,
+            vision: 18,
+            damage_share: 0.27,
+            kill_participation: 0.55,
+            control_wards: 2,
+            cs_at_10: Some(cs_at_10),
+            duration_secs: 1800,
+            ended_at_ms: 1,
+            items: vec![],
+            gold_lead: vec![],
+            death_minutes: vec![],
+            cs_curve: vec![
+                ChartPoint {
+                    minute: 0.0,
+                    value: 0.0,
+                },
+                ChartPoint {
+                    minute: 10.0,
+                    value: cs_at_10 as f64,
+                },
+                ChartPoint {
+                    minute: 30.0,
+                    value: cs as f64,
+                },
+            ],
+            wards_before_deaths: vec![],
+            first_kill_minute: None,
+            dragon_fight: None,
+            enemies: Vec::new(),
+            kill_events: vec![],
+            death_events: vec![],
         }
     }
 
@@ -973,5 +1258,322 @@ mod tests {
         assert_eq!(last20.subtitle, "20 wins, 0 losses.");
         assert_eq!(last50.subtitle, "20 wins, 0 losses. 20 games available.");
         assert_eq!(last50.title, "Your last 50 games");
+    }
+
+    #[test]
+    fn versus_heading_follows_the_selected_role() {
+        let you = vec![game("Kaisa", "Bot", 208, 69)];
+        let view = versus_view(&you, &[], "Kaisa", "Bot", "Last 9 games");
+        assert_eq!(view.title, "Kaisa bot, you and Challenger");
+        assert_eq!(view.role, "Bot");
+    }
+
+    #[test]
+    fn missing_challenger_games_are_not_shown_as_zero_averages() {
+        let you = vec![game("Kaisa", "Bot", 208, 69)];
+        let view = versus_view(&you, &[], "Kaisa", "Bot", "Last 9 games");
+        assert_eq!(view.summary, "Challenger match data is not available");
+        let row = &view.groups[0].rows[0];
+        assert_eq!(row.you, "69");
+        assert_eq!(row.challenger, "—");
+        assert_eq!(row.difference, "—");
+        assert!(view.cs_chart.challenger.is_empty());
+        assert!(view
+            .start_notes
+            .iter()
+            .all(|note| !note.body.contains("average 0")));
+    }
+
+    #[test]
+    fn versus_compares_challenger_games_for_the_selected_champion_and_role() {
+        let you = vec![game("Kaisa", "Bot", 208, 69)];
+        let challenger = vec![
+            game("Kaisa", "Bot", 260, 84),
+            game("Kaisa", "Mid lane", 240, 80),
+            game("Ahri", "Bot", 200, 70),
+        ];
+        let view = versus_view(&you, &challenger, "Kaisa", "Bot", "Last 9 games");
+        assert_eq!(view.title, "Kaisa bot, you and Challenger");
+        assert!(view.subtitle.contains("1 Kaisa games from stored Challenger"));
+        assert_eq!(view.groups[0].rows[0].challenger, "84");
+        assert_ne!(view.groups[0].rows[0].challenger, "0");
+        assert!(!view.cs_chart.challenger.is_empty());
+        assert!(view.cs_chart.challenger_end > 0.0);
+    }
+
+    fn line(
+        champion: &str,
+        role: &str,
+        kills: i32,
+        deaths: i32,
+        assists: i32,
+        cs: i32,
+        gold: i32,
+        vision: i32,
+        kp: f64,
+    ) -> ParticipantLine {
+        ParticipantLine {
+            champion: champion.into(),
+            role: role.into(),
+            kills,
+            deaths,
+            assists,
+            cs,
+            gold,
+            vision,
+            kill_participation: kp,
+        }
+    }
+
+    fn comparison_game(
+        champion: &str,
+        role: &str,
+        opponent: &str,
+        kills: i32,
+        deaths: i32,
+        assists: i32,
+        cs: i32,
+        gold: i32,
+        vision: i32,
+        kp: f64,
+        enemies: Vec<ParticipantLine>,
+    ) -> GameRecord {
+        GameRecord {
+            match_id: "NA1_LAST".into(),
+            champion: champion.into(),
+            opponent: opponent.into(),
+            role: role.into(),
+            queue: "Ranked Solo/Duo".into(),
+            won: true,
+            kills,
+            deaths,
+            assists,
+            cs,
+            gold,
+            vision,
+            damage_share: 0.27,
+            kill_participation: kp,
+            control_wards: 0,
+            cs_at_10: Some(83),
+            duration_secs: 1768,
+            ended_at_ms: 1,
+            items: vec![],
+            gold_lead: vec![ChartPoint {
+                minute: 15.0,
+                value: 201.0,
+            }],
+            death_minutes: vec![2.4, 3.59, 13.54, 21.57, 26.31],
+            cs_curve: vec![],
+            wards_before_deaths: vec![false, false, true, true, true],
+            first_kill_minute: Some(6.54),
+            dragon_fight: None,
+            enemies,
+            kill_events: vec![],
+            death_events: vec![],
+        }
+    }
+
+    fn bar<'a>(card: &'a StatCard, key: &str) -> &'a StatBar {
+        card.graph
+            .bars
+            .iter()
+            .find(|bar| bar.key == key)
+            .unwrap_or_else(|| panic!("missing {key} bar"))
+    }
+
+    #[test]
+    fn last_game_compares_lane_opponent_enemy_team_and_challenger() {
+        let last = comparison_game(
+            "Kaisa",
+            "Bot",
+            "Tristana",
+            5,
+            5,
+            11,
+            239,
+            14254,
+            28,
+            0.48,
+            vec![
+                line("Tristana", "Bot", 4, 6, 7, 210, 12800, 18, 0.41),
+                line("Nautilus", "Support", 1, 7, 12, 32, 7800, 62, 0.48),
+                line("LeeSin", "Jungle", 6, 5, 8, 160, 12100, 22, 0.52),
+                line("Ahri", "Mid lane", 5, 4, 6, 220, 13100, 20, 0.44),
+                line("Gnar", "Top", 3, 5, 4, 198, 11900, 16, 0.33),
+            ],
+        );
+        let recent = comparison_game(
+            "Kaisa",
+            "Bot",
+            "Jinx",
+            8,
+            3,
+            10,
+            250,
+            15000,
+            30,
+            0.62,
+            vec![],
+        );
+        let challenger = vec![
+            comparison_game(
+                "Kaisa",
+                "Bot",
+                "Ezreal",
+                7,
+                3,
+                8,
+                270,
+                15500,
+                24,
+                0.61,
+                vec![],
+            ),
+            comparison_game(
+                "Kaisa",
+                "Bot",
+                "Jhin",
+                6,
+                4,
+                9,
+                260,
+                14900,
+                22,
+                0.58,
+                vec![],
+            ),
+            comparison_game(
+                "Ahri",
+                "Mid lane",
+                "Syndra",
+                9,
+                2,
+                8,
+                240,
+                14800,
+                21,
+                0.66,
+                vec![],
+            ),
+        ];
+        let review = last_game_review(&[last, recent], &challenger).unwrap();
+        assert_eq!(review.stats.len(), 5);
+        assert!(review.stats[0].comparison.contains("your average"));
+
+        let kda = &review.stats[0];
+        assert_eq!(bar(kda, "you").display, "3.2");
+        assert!(bar(kda, "average").available);
+        assert_eq!(bar(kda, "lane").label, "Tristana");
+        assert_eq!(bar(kda, "lane").display, "1.8");
+        assert!(bar(kda, "enemy").available);
+        assert!(bar(kda, "challenger").available);
+        let chall_kda = bar(kda, "challenger").value.unwrap();
+        assert!((chall_kda - 4.375).abs() < 0.01);
+
+        let cs = &review.stats[1];
+        assert_eq!(bar(cs, "you").display, "8.1");
+        assert_eq!(bar(cs, "lane").display, "7.1");
+        assert!(bar(cs, "enemy").value.unwrap() > 0.0);
+        assert!(bar(cs, "challenger").value.unwrap() > 8.5);
+
+        let gold = &review.stats[2];
+        assert_eq!(bar(gold, "lane").label, "Tristana");
+        assert!(bar(gold, "enemy").available);
+
+        let vision = &review.stats[3];
+        assert!(bar(vision, "enemy").value.unwrap() > bar(vision, "lane").value.unwrap());
+
+        let kp = &review.stats[4];
+        assert_eq!(bar(kp, "you").display, "48%");
+        assert_eq!(bar(kp, "lane").display, "41%");
+        assert!(review
+            .takeaways
+            .iter()
+            .any(|row| row.body.contains("Challenger Kaisa bot")));
+        assert!(review
+            .stats
+            .iter()
+            .all(|card| card.graph.missing_note.is_none()));
+    }
+
+    #[test]
+    fn missing_challenger_or_enemy_data_is_unavailable_not_zero() {
+        let last = comparison_game(
+            "Kaisa",
+            "Bot",
+            "Tristana",
+            5,
+            5,
+            11,
+            239,
+            14254,
+            28,
+            0.48,
+            vec![],
+        );
+        let wrong_role = comparison_game(
+            "Kaisa",
+            "Mid lane",
+            "Syndra",
+            9,
+            1,
+            4,
+            220,
+            14000,
+            18,
+            0.7,
+            vec![],
+        );
+        let review = last_game_review(&[last], &[wrong_role]).unwrap();
+        for card in &review.stats {
+            let challenger = bar(card, "challenger");
+            assert!(!challenger.available);
+            assert_eq!(challenger.value, None);
+            assert_eq!(challenger.display, "Unavailable");
+            let lane = bar(card, "lane");
+            assert!(!lane.available);
+            assert_eq!(lane.value, None);
+            let enemy = bar(card, "enemy");
+            assert!(!enemy.available);
+            assert_eq!(enemy.value, None);
+            assert!(card
+                .graph
+                .missing_note
+                .as_deref()
+                .unwrap()
+                .contains("unavailable"));
+            assert!(!card
+                .graph
+                .bars
+                .iter()
+                .any(|bar| bar.available && bar.value == Some(0.0) && bar.key != "you"));
+        }
+        assert!(review.takeaways.iter().any(|row| {
+            row.body
+                .contains("Challenger data for Kaisa bot is unavailable")
+        }));
+        assert!(review.stats[1].comparison.contains("average"));
+    }
+
+    #[test]
+    fn enemy_team_comparison_does_not_wait_for_challenger_data() {
+        let last = comparison_game(
+            "Kaisa",
+            "Bot",
+            "Tristana",
+            5,
+            5,
+            11,
+            239,
+            14254,
+            28,
+            0.48,
+            vec![line("Tristana", "Bot", 4, 6, 7, 210, 12800, 18, 0.41)],
+        );
+        let review = last_game_review(&[last], &[]).unwrap();
+        assert!(bar(&review.stats[0], "lane").available);
+        assert!(bar(&review.stats[0], "enemy").available);
+        assert!(!bar(&review.stats[0], "challenger").available);
+        assert_eq!(bar(&review.stats[1], "lane").display, "7.1");
     }
 }

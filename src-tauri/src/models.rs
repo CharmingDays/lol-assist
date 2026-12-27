@@ -22,12 +22,31 @@ pub struct DataStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StatBar {
+    pub key: String,
+    pub label: String,
+    pub value: Option<f64>,
+    pub display: String,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatGraph {
+    pub max: f64,
+    pub bars: Vec<StatBar>,
+    pub missing_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StatCard {
     pub label: String,
     pub value: String,
     pub detail: String,
     pub comparison: String,
     pub tone: String,
+    pub graph: StatGraph,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,10 +82,26 @@ pub struct GoldLeadChart {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct KeyMoment {
+pub struct MapMarker {
+    pub kind: String,
     pub time: String,
-    pub tone: String,
-    pub text: String,
+    pub minute: f64,
+    pub map_x: f64,
+    pub map_y: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KillDeathMap {
+    pub markers: Vec<MapMarker>,
+    pub unplotted: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct CombatEvent {
+    pub minute: f64,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,11 +118,12 @@ pub struct LastGameReview {
     pub kda: String,
     pub items: Vec<u32>,
     pub stats: Vec<StatCard>,
+    pub comparison_note: Option<String>,
     pub summary_title: String,
     pub summary_body: String,
     pub takeaways: Vec<Takeaway>,
     pub gold_lead: GoldLeadChart,
-    pub key_moments: Vec<KeyMoment>,
+    pub kill_death_map: KillDeathMap,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,6 +234,19 @@ pub struct Dashboard {
     pub versus: VersusView,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ParticipantLine {
+    pub champion: String,
+    pub role: String,
+    pub kills: i32,
+    pub deaths: i32,
+    pub assists: i32,
+    pub cs: i32,
+    pub gold: i32,
+    pub vision: i32,
+    pub kill_participation: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct GameRecord {
     pub match_id: String,
@@ -225,4 +274,7 @@ pub struct GameRecord {
     pub wards_before_deaths: Vec<bool>,
     pub first_kill_minute: Option<f64>,
     pub dragon_fight: Option<String>,
+    pub enemies: Vec<ParticipantLine>,
+    pub kill_events: Vec<CombatEvent>,
+    pub death_events: Vec<CombatEvent>,
 }

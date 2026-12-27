@@ -273,6 +273,9 @@ mod tests {
                 wards_before_deaths: vec![],
                 first_kill_minute: None,
                 dragon_fight: None,
+                enemies: Vec::new(),
+                kill_events: vec![],
+                death_events: vec![],
             },
         }
     }

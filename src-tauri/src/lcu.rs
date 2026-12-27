@@ -783,6 +783,13 @@ mod tests {
         assert!(record.won);
         assert_eq!(record.cs_at_10, Some(78));
         assert_eq!(record.death_minutes.len(), 3);
+        assert_eq!(record.enemies.len(), 1);
+        assert_eq!(record.enemies[0].champion, "Syndra");
+        assert_eq!(record.enemies[0].cs, 210);
+        assert_eq!(record.kill_events.len(), 1);
+        assert_eq!(record.death_events.len(), 3);
+        assert_eq!(record.kill_events[0].x, Some(7005.0));
+        assert_eq!(record.death_events[0].y, Some(7460.0));
     }
 
     #[test]

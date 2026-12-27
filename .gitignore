@@ -14,6 +14,10 @@ config.toml
 *.key.pub
 .tauri/
 
+# Local Last game preview fixtures used only while rendering the UI
+public/last-game-preview.json
+public/last-game-preview-missing.json
+
 # Logs and OS files
 *.log
 .DS_Store
