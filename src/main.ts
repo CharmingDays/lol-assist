@@ -171,7 +171,7 @@ function sidebar(data: Dashboard) {
   return `
     <aside class="sidebar">
       <nav>
-        ${navItem("last", "Last game", iconDoc())}
+        ${navItem("last", "Latest game", iconDoc())}
         ${navItem("trends", "Trends", iconTrend())}
         ${navItem("versus", "Versus Challenger", iconSwords())}
       </nav>
@@ -650,7 +650,7 @@ async function lastGamePreviewDashboard(kind: string): Promise<Dashboard> {
       source: "riot",
       sourceLabel: "Local player",
       loading: false,
-      detail: "Preview of the Last game comparison graphs.",
+      detail: "Preview of the Latest game comparison graphs.",
     },
     lastGame,
   };

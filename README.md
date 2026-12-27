@@ -4,7 +4,7 @@ Personal League of Legends post-game coaching desktop app for Kowaii. Feedback i
 
 The window has three screens:
 
-- **Last game** — review of the match that just ended, including a Summoner's Rift map of your kills and deaths
+- **Latest game** — review of the match that just ended, including a Summoner's Rift map of your kills and deaths
 - **Trends** — recent games, with Last 10 / Last 20
 - **Versus Challenger** — your champion sample beside stored Challenger games
 
@@ -114,7 +114,7 @@ The home page opens immediately, with placeholders while match data is still loa
 3. **Riot Games API** Match-V5 supplies the last 20 match ids and any match details or timelines that are not already in the database.
 4. If the League client is not running, or you are not signed in, the screens say that plainly. They do not fall back to example games labeled as real.
 
-Feedback is shown after a game ends. While a game is in progress, the Last game screen stays on the previous finished match.
+Feedback is shown after a game ends. While a game is in progress, the Latest game screen stays on the previous finished match.
 
 The local player is the account currently signed in to the League client. The app reads Riot ID (`gameName#tagLine`), region, and the client PUUID from `/lol-summoner/v1/current-summoner`. Match-V5 needs the encrypted Riot API PUUID, so the app looks that id up with Account-V1 `accounts/by-riot-id` and uses it for match history, stored-history lookup, and last-match metadata. It does not ask you to type a Riot ID for the main screens. LCU is not used to load match history.
 
