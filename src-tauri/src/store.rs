@@ -37,7 +37,12 @@ const LINK_COLLECTIONS: &[&str] = &[
 const PEER_MATCH_COLLECTIONS: &[&str] = &["peer_matches", "rank_matches", "same_rank_matches"];
 const PEER_TIMELINE_COLLECTIONS: &[&str] =
     &["peer_timelines", "rank_timelines", "same_rank_timelines"];
-const LOCAL_MATCH_COLLECTIONS: &[&str] = &["player_matches", "user_matches", "my_matches"];
+const LOCAL_MATCH_COLLECTIONS: &[&str] = &[
+    "local_player_matches",
+    "player_matches",
+    "user_matches",
+    "my_matches",
+];
 const LOCAL_TIMELINE_COLLECTIONS: &[&str] = &["player_timelines", "user_timelines"];
 
 #[derive(Debug, Clone, Default)]
@@ -226,11 +231,18 @@ async fn read_snapshot(db: &Database) -> Result<Snapshot> {
             continue;
         }
         let docs = read_all(db, name).await?;
-        let kind = docs.first().map(classify_doc).unwrap_or(DocKind::Unknown);
-        if kind == DocKind::Link {
-            links.extend(docs.iter().filter_map(match_link));
-        } else if kind == DocKind::Match && LOCAL_MATCH_COLLECTIONS.contains(name) {
-            local_match_docs.extend(docs);
+        for doc in docs {
+            match classify_doc(&doc) {
+                DocKind::Link => {
+                    if let Some(link) = match_link(&doc) {
+                        links.push(link);
+                    }
+                }
+                DocKind::Match if LOCAL_MATCH_COLLECTIONS.contains(&name) => {
+                    local_match_docs.push(doc);
+                }
+                _ => {}
+            }
         }
     }
     for name in LOCAL_MATCH_COLLECTIONS {

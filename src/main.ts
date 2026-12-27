@@ -5,6 +5,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { csChart, goldLeadChart, sparkline, statCompareChart } from "./charts";
 import { killDeathMapHtml } from "./minimap";
+import { homeReady, shouldAutoRefresh } from "./refresh";
 import type { Dashboard, Screen, TrendsView, VersusView } from "./types";
 import "./styles.css";
 
@@ -98,27 +99,26 @@ async function reloadDashboard(refresh = false) {
 
 async function watchClient() {
   if (reloadBusy) return;
-  const unavailable = !dashboard || !homeReady(dashboard);
   try {
     const phase = await invoke<string>("client_phase");
-    const becameAvailable = lastPhase === "ClientNotRunning" && phase !== "ClientNotRunning";
-    const gameEnded = isLivePhase(lastPhase) && !isLivePhase(phase);
     const recovered = clientCheckFailed && phase !== "ClientNotRunning";
+    const refresh = shouldAutoRefresh({
+      dashboard,
+      phase,
+      lastPhase,
+      clientCheckFailed,
+      recovered,
+    });
     clientCheckFailed = false;
     lastPhase = phase;
-    if (
-      becameAvailable ||
-      gameEnded ||
-      recovered ||
-      (unavailable && phase !== "ClientNotRunning")
-    ) {
+    if (refresh) {
       reloadBusy = true;
       await reloadDashboard(true);
     }
   } catch {
     clientCheckFailed = true;
     lastPhase = "ClientNotRunning";
-    if (unavailable) {
+    if (!homeReady(dashboard) || dashboard?.status.source === "lcu-unavailable") {
       reloadBusy = true;
       try {
         await reloadDashboard(true);
@@ -129,14 +129,6 @@ async function watchClient() {
   } finally {
     reloadBusy = false;
   }
-}
-
-function homeReady(data: Dashboard) {
-  return data.status.source === "riot" || data.status.source === "loading" || data.status.source === "lcu";
-}
-
-function isLivePhase(phase: string) {
-  return phase === "GameStart" || phase === "InProgress" || phase === "Reconnect";
 }
 
 function render() {
@@ -998,6 +990,7 @@ async function installPendingUpdate() {
 
 async function hydrateIcons(data: Dashboard) {
   if (!homeReady(data) && data.status.source !== "loading") return;
+  if (data.status.source === "riot-unavailable" || data.status.source === "lcu-empty") return;
   const champions = new Set<string>([data.lastGame.champion, data.lastGame.opponent, ...data.trends.games.map((game) => game.champion), ...data.versus.champions]);
   const items = new Set<number>(data.lastGame.items);
   await Promise.all([

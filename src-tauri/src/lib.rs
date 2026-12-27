@@ -19,9 +19,10 @@ use base64::Engine;
 use champions::champion_id;
 use config::AppConfig;
 use history::{
-    fetch_plan, ids_newer_than, load_last_match_id, load_stored_history, lookup_stored_ids,
-    merge_match_window, records_from_history, riot_client_for_region, riot_match_ids_until,
-    save_last_match_id, save_player_match, save_player_timeline, StoredHistory, PLAYER_MATCH_LIMIT,
+    fetch_plan, history_player, ids_newer_than, load_last_match_id, load_stored_history,
+    lookup_stored_ids, merge_match_window, records_from_history, resolve_api_puuid,
+    riot_client_for_region, riot_match_ids_until, save_history_progress, save_player_match,
+    save_player_timeline, StoredHistory, PLAYER_MATCH_LIMIT,
 };
 use lcu::{
     asset_retrying, discover_client, identity_retrying, phase_is_in_game, phase_is_post_game,
@@ -57,7 +58,10 @@ async fn load_dashboard(app: AppHandle, state: State<'_, AppState>) -> Result<Da
 }
 
 #[tauri::command]
-async fn refresh_dashboard(app: AppHandle, state: State<'_, AppState>) -> Result<Dashboard, String> {
+async fn refresh_dashboard(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Dashboard, String> {
     start_dashboard_load(app, &state, true)?;
     current_dashboard(&state)
 }
@@ -218,10 +222,14 @@ async fn run_dashboard_load(app: AppHandle, config: AppConfig) {
                 },
             );
         } else {
+            let mut dashboard = loading_dashboard(&config);
+            if !previous.dashboard.player.riot_id.is_empty() {
+                dashboard = dashboard.with_player(previous.dashboard.player.clone());
+            }
             publish(
                 &app,
                 SessionCache {
-                    dashboard: loading_dashboard(&config),
+                    dashboard,
                     player_games: Vec::new(),
                     challenger_games: previous.challenger_games,
                     lcu: previous.lcu.or_else(|| cached_lcu(&app)),
@@ -347,12 +355,56 @@ async fn run_dashboard_load(app: AppHandle, config: AppConfig) {
         SessionCache {
             dashboard: loading_dashboard(&config).with_player(player.clone()),
             player_games: Vec::new(),
-            challenger_games: Vec::new(),
+            challenger_games: cached_challenger(&app),
             lcu: Some(client.clone()),
         },
     );
 
-    let mut stored = match load_stored_history(&config, &local_player.puuid).await {
+    let mut challenger_games = cached_challenger(&app);
+    let riot = match riot_client_for_region(&local_player.region) {
+        Ok(client) => client,
+        Err(err) => {
+            publish_history_error(
+                &app,
+                &config,
+                player,
+                Vec::new(),
+                &challenger_games,
+                Some(client),
+                &phase,
+                config_path,
+                &format!(
+                    "Signed in as {}. Match history needs a Riot Games API key. {err}",
+                    local_player.riot_id
+                ),
+            );
+            return;
+        }
+    };
+
+    let api_puuid = match resolve_api_puuid(&riot, &local_player.riot_id).await {
+        Ok(puuid) => puuid,
+        Err(err) => {
+            publish_history_error(
+                &app,
+                &config,
+                player,
+                Vec::new(),
+                &challenger_games,
+                Some(client),
+                &phase,
+                config_path,
+                &format!(
+                    "Signed in as {}. The Riot account id for match history could not be resolved ({err}).",
+                    local_player.riot_id
+                ),
+            );
+            return;
+        }
+    };
+    let history_player = history_player(&local_player, &api_puuid);
+
+    let mut stored = match load_stored_history(&config, &history_player.puuid).await {
         Ok(history) => history,
         Err(_) => StoredHistory::default(),
     };
@@ -373,8 +425,7 @@ async fn run_dashboard_load(app: AppHandle, config: AppConfig) {
     });
     match_ids.truncate(PLAYER_MATCH_LIMIT as usize);
 
-    let mut games = records_from_history(&match_ids, &stored, &local_player);
-    let mut challenger_games = cached_challenger(&app);
+    let mut games = records_from_history(&match_ids, &stored, &history_player);
     if !games.is_empty() {
         publish_progress(
             &app,
@@ -384,73 +435,18 @@ async fn run_dashboard_load(app: AppHandle, config: AppConfig) {
             &challenger_games,
             Some(client.clone()),
             true,
-            false,
+            config.mongodb_configured(),
             &phase,
             "Showing stored games while newer match history is checked.",
         );
     }
 
-    let riot = match riot_client_for_region(&local_player.region) {
-        Ok(client) => client,
-        Err(err) => {
-            let (challenger, mongodb_connected, mongo_detail) = load_challenger(&config).await;
-            challenger_games = challenger;
-            if games.is_empty() {
-                let mut detail = format!(
-                    "Signed in as {}. Match history needs a Riot Games API key. {err}",
-                    local_player.riot_id
-                );
-                if let Some(mongo_detail) = mongo_detail {
-                    detail.push(' ');
-                    detail.push_str(&mongo_detail);
-                }
-                publish(
-                    &app,
-                    SessionCache {
-                        dashboard: unavailable_dashboard(
-                            &config,
-                            "Local player",
-                            "riot-unavailable",
-                            &detail,
-                            config_path,
-                            true,
-                            mongodb_connected,
-                            challenger_games.len(),
-                            0,
-                        )
-                        .with_player(player),
-                        player_games: Vec::new(),
-                        challenger_games,
-                        lcu: Some(client),
-                    },
-                );
-            } else {
-                publish_progress(
-                    &app,
-                    &config,
-                    player,
-                    &games,
-                    &challenger_games,
-                    Some(client),
-                    false,
-                    mongodb_connected,
-                    &phase,
-                    &format!(
-                        "Showing {} stored games. Newer matches could not be checked because the Riot API key is missing.",
-                        games.len()
-                    ),
-                );
-            }
-            return;
-        }
-    };
-
-    let last_known = load_last_match_id(&config, &local_player.puuid)
+    let last_known = load_last_match_id(&config, &history_player.puuid)
         .await
         .ok()
         .flatten();
     let stored_ids = match_ids.clone();
-    match riot_match_ids_until(&riot, &local_player.puuid, last_known.as_deref()).await {
+    match riot_match_ids_until(&riot, &history_player.puuid, last_known.as_deref()).await {
         Ok(ids) => {
             let newer = ids_newer_than(&ids, last_known.as_deref());
             match_ids = merge_match_window(&newer, &stored_ids, PLAYER_MATCH_LIMIT as usize);
@@ -459,54 +455,20 @@ async fn run_dashboard_load(app: AppHandle, config: AppConfig) {
             }
         }
         Err(err) => {
-            let (challenger, mongodb_connected, mongo_detail) = load_challenger(&config).await;
-            challenger_games = challenger;
-            if games.is_empty() {
-                publish(
-                    &app,
-                    SessionCache {
-                        dashboard: unavailable_dashboard(
-                            &config,
-                            "Local player",
-                            "riot-unavailable",
-                            &format!(
-                                "Signed in as {}. Riot match history could not be read ({err}).",
-                                local_player.riot_id
-                            ),
-                            config_path,
-                            true,
-                            mongodb_connected,
-                            challenger_games.len(),
-                            0,
-                        )
-                        .with_player(player),
-                        player_games: Vec::new(),
-                        challenger_games,
-                        lcu: Some(client),
-                    },
-                );
-            } else {
-                let mut detail = format!(
-                    "Showing {} stored games. Newer Riot match history could not be read ({err}).",
-                    games.len()
-                );
-                if let Some(mongo_detail) = mongo_detail {
-                    detail.push(' ');
-                    detail.push_str(&mongo_detail);
-                }
-                publish_progress(
-                    &app,
-                    &config,
-                    player,
-                    &games,
-                    &challenger_games,
-                    Some(client),
-                    false,
-                    mongodb_connected,
-                    &phase,
-                    &detail,
-                );
-            }
+            publish_history_error(
+                &app,
+                &config,
+                player,
+                games,
+                &challenger_games,
+                Some(client),
+                &phase,
+                config_path,
+                &format!(
+                    "Signed in as {}. Riot match history could not be read ({err}).",
+                    local_player.riot_id
+                ),
+            );
             return;
         }
     }
@@ -514,7 +476,7 @@ async fn run_dashboard_load(app: AppHandle, config: AppConfig) {
     if let Ok(found) = lookup_stored_ids(&config, &match_ids).await {
         merge_history(&mut stored, found);
     }
-    games = records_from_history(&match_ids, &stored, &local_player);
+    games = records_from_history(&match_ids, &stored, &history_player);
     if !games.is_empty() {
         publish_progress(
             &app,
@@ -534,12 +496,17 @@ async fn run_dashboard_load(app: AppHandle, config: AppConfig) {
     let stored_timelines: HashSet<String> = stored.timelines.keys().cloned().collect();
     let plan = fetch_plan(&match_ids, &stored_matches, &stored_timelines);
     let mut fetched = 0usize;
+    let mut save_error: Option<String> = None;
     for need in plan {
         if need.need_match {
             match riot.match_by_id(&need.match_id).await {
                 Ok(doc) => {
                     stored.matches.insert(need.match_id.clone(), doc.clone());
-                    let _ = save_player_match(&config, &local_player, &doc).await;
+                    if let Err(err) = save_player_match(&config, &history_player, &doc).await {
+                        save_error = Some(format!(
+                            "A match was downloaded but could not be saved to MongoDB ({err})."
+                        ));
+                    }
                 }
                 Err(_) => continue,
             }
@@ -547,11 +514,46 @@ async fn run_dashboard_load(app: AppHandle, config: AppConfig) {
         if need.need_timeline {
             if let Ok(doc) = riot.timeline_by_id(&need.match_id).await {
                 stored.timelines.insert(need.match_id.clone(), doc.clone());
-                let _ = save_player_timeline(&config, &doc).await;
+                if let Err(err) = save_player_timeline(&config, &doc).await {
+                    save_error = Some(format!(
+                        "A timeline was downloaded but could not be saved to MongoDB ({err})."
+                    ));
+                }
             }
         }
         fetched += 1;
-        games = records_from_history(&match_ids, &stored, &local_player);
+        let stored_now: Vec<String> = match_ids
+            .iter()
+            .filter(|id| stored.matches.contains_key(*id))
+            .cloned()
+            .collect();
+        let newest_stored = match_ids
+            .iter()
+            .find(|id| stored.matches.contains_key(*id))
+            .cloned();
+        if let Err(err) = save_history_progress(
+            &config,
+            &history_player.puuid,
+            newest_stored.as_deref(),
+            &stored_now,
+        )
+        .await
+        {
+            save_error = Some(format!(
+                "Match progress could not be saved to MongoDB ({err})."
+            ));
+        }
+        games = records_from_history(&match_ids, &stored, &history_player);
+        let mut detail = format!(
+            "Loaded {} of {} recent games after fetching {} missing matches. Already stored matches were reused.",
+            games.len(),
+            match_ids.len(),
+            fetched
+        );
+        if let Some(save_error) = &save_error {
+            detail.push(' ');
+            detail.push_str(save_error);
+        }
         publish_progress(
             &app,
             &config,
@@ -560,23 +562,31 @@ async fn run_dashboard_load(app: AppHandle, config: AppConfig) {
             &challenger_games,
             Some(client.clone()),
             true,
-            config.mongodb_configured(),
+            config.mongodb_configured() && save_error.is_none(),
             &phase,
-            &format!(
-                "Loaded {} of {} recent games after fetching {} missing matches. Already stored matches were reused.",
-                games.len(),
-                match_ids.len(),
-                fetched
-            ),
+            &detail,
         );
     }
 
     let (challenger, mongodb_connected, mongo_detail) = load_challenger(&config).await;
     challenger_games = challenger;
-    games = records_from_history(&match_ids, &stored, &local_player);
-    if let Some(newest) = match_ids.first() {
-        if stored.matches.contains_key(newest) {
-            let _ = save_last_match_id(&config, &local_player.puuid, newest).await;
+    games = records_from_history(&match_ids, &stored, &history_player);
+    if let Some(newest) = match_ids.iter().find(|id| stored.matches.contains_key(*id)) {
+        if let Err(err) = save_history_progress(
+            &config,
+            &history_player.puuid,
+            Some(newest),
+            &match_ids
+                .iter()
+                .filter(|id| stored.matches.contains_key(*id))
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
+        .await
+        {
+            save_error = Some(format!(
+                "The last known match id could not be saved to MongoDB ({err})."
+            ));
         }
     }
 
@@ -638,6 +648,10 @@ async fn run_dashboard_load(app: AppHandle, config: AppConfig) {
             config.mongodb_database
         ));
     }
+    if let Some(save_error) = save_error {
+        detail.push(' ');
+        detail.push_str(&save_error);
+    }
     publish_progress(
         &app,
         &config,
@@ -649,6 +663,54 @@ async fn run_dashboard_load(app: AppHandle, config: AppConfig) {
         mongodb_connected,
         &phase,
         &detail,
+    );
+}
+
+fn publish_history_error(
+    app: &AppHandle,
+    config: &AppConfig,
+    player: PlayerIdentity,
+    games: Vec<GameRecord>,
+    challenger_games: &[GameRecord],
+    lcu: Option<LcuClient>,
+    phase: &str,
+    config_path: Option<String>,
+    detail: &str,
+) {
+    if games.is_empty() {
+        publish(
+            app,
+            SessionCache {
+                dashboard: unavailable_dashboard(
+                    config,
+                    "Local player",
+                    "riot-unavailable",
+                    detail,
+                    config_path,
+                    true,
+                    false,
+                    challenger_games.len(),
+                    0,
+                )
+                .with_player(player),
+                player_games: Vec::new(),
+                challenger_games: challenger_games.to_vec(),
+                lcu,
+            },
+        );
+        return;
+    }
+    publish_progress(
+        app,
+        config,
+        player,
+        &games,
+        challenger_games,
+        lcu,
+        false,
+        config.mongodb_configured(),
+        phase,
+        &format!("Showing {} stored games. {detail}", games.len()),
     );
 }
 
@@ -1183,5 +1245,41 @@ mod tests {
         let player = fallback_player(Some("EU West".into()));
         assert_eq!(player.riot_id, "Summoner#NA1");
         assert_eq!(player.region, "EU West");
+    }
+
+    #[test]
+    fn riot_error_dashboard_keeps_the_signed_in_name() {
+        let config = AppConfig::default();
+        let player = PlayerIdentity {
+            riot_id: "grow everyday#NA1".into(),
+            region: "North America".into(),
+        };
+        let dashboard = unavailable_dashboard(
+            &config,
+            "Local player",
+            "riot-unavailable",
+            "Signed in as grow everyday#NA1. Riot match history could not be read.",
+            None,
+            true,
+            false,
+            0,
+            0,
+        )
+        .with_player(player);
+        assert_eq!(dashboard.player.riot_id, "grow everyday#NA1");
+        assert_eq!(dashboard.status.source, "riot-unavailable");
+        assert!(!dashboard.status.loading);
+    }
+
+    #[test]
+    fn forced_refresh_keeps_the_signed_in_player_while_loading() {
+        let config = AppConfig::default();
+        let dashboard = loading_dashboard(&config).with_player(PlayerIdentity {
+            riot_id: "grow everyday#NA1".into(),
+            region: "North America".into(),
+        });
+        assert_eq!(dashboard.player.riot_id, "grow everyday#NA1");
+        assert_eq!(dashboard.status.source, "loading");
+        assert!(dashboard.status.loading);
     }
 }
