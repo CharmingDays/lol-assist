@@ -7,6 +7,7 @@ pub mod config;
 mod example;
 mod format;
 mod lcu;
+mod minimap;
 mod models;
 pub mod mongo;
 mod organize;
@@ -450,7 +451,10 @@ fn empty_last_game() -> LastGameReview {
             deaths: Vec::new(),
             y_max: 1000.0,
         },
-        key_moments: Vec::new(),
+        kill_death_map: crate::models::KillDeathMap {
+            markers: Vec::new(),
+            unplotted: 0,
+        },
     }
 }
 
@@ -614,6 +618,63 @@ mod tests {
         assert_ne!(dashboard.player.riot_id, "Kowaii#NA1");
         assert_eq!(dashboard.player.riot_id, "Summoner#NA1");
         assert_eq!(dashboard.player.region, "North America");
+        assert!(dashboard.last_game.kill_death_map.markers.is_empty());
+    }
+
+    #[test]
+    fn last_game_review_plots_fixture_kill_and_death_positions() {
+        let game = serde_json::from_str::<serde_json::Value>(
+            &std::fs::read_to_string(
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/lcu/game.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let timeline = serde_json::from_str::<serde_json::Value>(
+            &std::fs::read_to_string(
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("fixtures/lcu/timeline.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let player = lcu::LocalPlayer {
+            riot_id: "Kowaii#NA1".into(),
+            region: "North America".into(),
+            puuid: "puuid-kowaii".into(),
+        };
+        let record = lcu::record_from_lcu_game(
+            &game,
+            Some(&timeline),
+            &player,
+            &std::collections::HashMap::new(),
+        )
+        .unwrap();
+        let review = coach::last_game_review(&[record], &[]).unwrap();
+        assert_eq!(review.kill_death_map.markers.len(), 4);
+        assert_eq!(review.kill_death_map.unplotted, 0);
+        assert_eq!(
+            review
+                .kill_death_map
+                .markers
+                .iter()
+                .filter(|marker| marker.kind == "kill")
+                .count(),
+            1
+        );
+        assert_eq!(
+            review
+                .kill_death_map
+                .markers
+                .iter()
+                .filter(|marker| marker.kind == "death")
+                .count(),
+            3
+        );
+        let first = &review.kill_death_map.markers[0];
+        let (map_x, map_y) = minimap::map_to_minimap(7005.0, 6937.0);
+        assert!((first.map_x - map_x).abs() < 0.001);
+        assert!((first.map_y - map_y).abs() < 0.001);
     }
 
     #[test]

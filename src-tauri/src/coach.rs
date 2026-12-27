@@ -222,7 +222,7 @@ pub fn last_game_review(games: &[GameRecord], challenger: &[GameRecord]) -> Opti
         summary_body: summary_body(game),
         takeaways,
         gold_lead: gold_chart(game),
-        key_moments: key_moments(game),
+        kill_death_map: crate::minimap::kill_death_map(&game.kill_events, &game.death_events),
     })
 }
 
@@ -1008,47 +1008,6 @@ fn gold_chart(game: &GameRecord) -> GoldLeadChart {
     }
 }
 
-fn key_moments(game: &GameRecord) -> Vec<KeyMoment> {
-    let mut moments = Vec::new();
-    if let Some(minute) = game.first_kill_minute {
-        moments.push(KeyMoment {
-            time: format_clock(minute),
-            tone: "good".into(),
-            text: format!("First kill on {}", game.opponent),
-        });
-    }
-    if let Some(text) = &game.dragon_fight {
-        moments.push(KeyMoment {
-            time: "".into(),
-            tone: "good".into(),
-            text: text.clone(),
-        });
-    }
-    for minute in &game.death_minutes {
-        moments.push(KeyMoment {
-            time: format_clock(*minute),
-            tone: "bad".into(),
-            text: "Died".into(),
-        });
-    }
-    if moments.is_empty() {
-        moments.push(KeyMoment {
-            time: format_duration(game.duration_secs),
-            tone: if game.won {
-                "good".into()
-            } else {
-                "bad".into()
-            },
-            text: if game.won {
-                "Game won".into()
-            } else {
-                "Game lost".into()
-            },
-        });
-    }
-    moments
-}
-
 fn summary_title(game: &GameRecord) -> String {
     if game.won && game.death_minutes.iter().any(|minute| *minute >= 18.0) {
         "You won lane, then later deaths nearly handed it back".into()
@@ -1211,6 +1170,8 @@ mod tests {
             first_kill_minute: None,
             dragon_fight: None,
             enemies: Vec::new(),
+            kill_events: vec![],
+            death_events: vec![],
         }
     }
 
@@ -1255,6 +1216,8 @@ mod tests {
             first_kill_minute: None,
             dragon_fight: None,
             enemies: Vec::new(),
+            kill_events: vec![],
+            death_events: vec![],
         }
     }
 
@@ -1405,6 +1368,8 @@ mod tests {
             first_kill_minute: Some(6.54),
             dragon_fight: None,
             enemies,
+            kill_events: vec![],
+            death_events: vec![],
         }
     }
 

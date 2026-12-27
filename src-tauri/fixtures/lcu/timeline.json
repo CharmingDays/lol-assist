@@ -16,7 +16,7 @@
         "6": { "participantId": 6, "totalGold": 3600, "minionsKilled": 68, "jungleMinionsKilled": 2 }
       },
       "events": [
-        { "type": "CHAMPION_KILL", "timestamp": 512000, "killerId": 1, "victimId": 6 },
+        { "type": "CHAMPION_KILL", "timestamp": 512000, "killerId": 1, "victimId": 6, "position": { "x": 7005, "y": 6937 } },
         { "type": "WARD_PLACED", "timestamp": 540000, "creatorId": 1, "wardType": "YELLOW_TRINKET" }
       ]
     },
@@ -35,8 +35,8 @@
         "6": { "participantId": 6, "totalGold": 8580, "minionsKilled": 150, "jungleMinionsKilled": 6 }
       },
       "events": [
-        { "type": "CHAMPION_KILL", "timestamp": 1260000, "killerId": 6, "victimId": 1 },
-        { "type": "CHAMPION_KILL", "timestamp": 1390000, "killerId": 6, "victimId": 1 }
+        { "type": "CHAMPION_KILL", "timestamp": 1260000, "killerId": 6, "victimId": 1, "position": { "x": 4478, "y": 7460 } },
+        { "type": "CHAMPION_KILL", "timestamp": 1390000, "killerId": 6, "victimId": 1, "position": { "x": 5846, "y": 6396 } }
       ]
     },
     {
@@ -46,7 +46,7 @@
         "6": { "participantId": 6, "totalGold": 12110, "minionsKilled": 198, "jungleMinionsKilled": 12 }
       },
       "events": [
-        { "type": "CHAMPION_KILL", "timestamp": 1710000, "killerId": 6, "victimId": 1 }
+        { "type": "CHAMPION_KILL", "timestamp": 1710000, "killerId": 6, "victimId": 1, "position": { "x": 8955, "y": 8510 } }
       ]
     }
   ]

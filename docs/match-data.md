@@ -4,7 +4,7 @@ This note describes how `lol_coaching` match data is organized for comparisons. 
 
 The live Orange Pi database was not reachable from the environment that wrote this. The layout below is based on the app's current loader, the Challenger counts already stored (45 players, 629 unique matches, 629 timelines, 900 player-match links), and local fixture tests.
 
-Stored Challenger documents may be raw Match-V5 payloads, or collector wrappers that keep the game under `match` and the timeline under `timeline`. The loader reads both shapes. A wrapper that contains participants is treated as a match even when a nested timeline is also present.
+Stored Challenger documents may be raw Match-V5 payloads, or collector wrappers that keep the game under `match`, `data`, or a JSON string and the timeline under `timeline`. The loader reads those shapes. A wrapper that contains participants is treated as a match even when a nested timeline is also present.
 
 ## Collections
 

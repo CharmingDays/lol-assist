@@ -82,10 +82,26 @@ pub struct GoldLeadChart {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct KeyMoment {
+pub struct MapMarker {
+    pub kind: String,
     pub time: String,
-    pub tone: String,
-    pub text: String,
+    pub minute: f64,
+    pub map_x: f64,
+    pub map_y: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KillDeathMap {
+    pub markers: Vec<MapMarker>,
+    pub unplotted: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct CombatEvent {
+    pub minute: f64,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,7 +123,7 @@ pub struct LastGameReview {
     pub summary_body: String,
     pub takeaways: Vec<Takeaway>,
     pub gold_lead: GoldLeadChart,
-    pub key_moments: Vec<KeyMoment>,
+    pub kill_death_map: KillDeathMap,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -259,4 +275,6 @@ pub struct GameRecord {
     pub first_kill_minute: Option<f64>,
     pub dragon_fight: Option<String>,
     pub enemies: Vec<ParticipantLine>,
+    pub kill_events: Vec<CombatEvent>,
+    pub death_events: Vec<CombatEvent>,
 }

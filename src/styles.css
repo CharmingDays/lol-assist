@@ -261,11 +261,32 @@ img { display: block; }
 
 .side-stack { display: flex; flex-direction: column; gap: 12px; }
 .chart-svg { width: 100%; height: auto; }
-.moments { list-style: none; margin: 0; padding: 0; }
-.moments li { display: grid; grid-template-columns: 48px 12px 1fr; gap: 8px; align-items: center; padding: 7px 0; font-size: 13px; }
-.moment-time { color: var(--muted); }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); display: inline-block; }
 .dot.bad { background: var(--red); }
+.kill-death-map { display: flex; flex-direction: column; gap: 8px; }
+.minimap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border: 1px solid #1c2a24;
+  background: #000;
+}
+.minimap-img { width: 100%; height: 100%; display: block; object-fit: fill; }
+.map-marker {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  border: 1.5px solid #0a0e14;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+}
+.map-marker.kill { background: var(--green); }
+.map-marker.death { background: var(--red); }
+.map-legend { display: flex; gap: 14px; color: var(--muted); font-size: 12px; }
+.map-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.map-note { margin: 0; color: var(--muted); font-size: 12px; }
 
 .page-head { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px; gap: 16px; }
 .page-head h1 {
