@@ -164,6 +164,8 @@ Player match collections may still exist in the database. The three screens use 
 
 A document should look like a Riot match or timeline payload, with `metadata.matchId` and `info.participants` / `info.frames`. Collection names can be changed in config.
 
+Stored matches are organized for comparison in `docs/match-data.md`. Unique `matchId` values, patch (`15.24` from `gameVersion`), tracked player-match links, and the `match_participants` comparison rows are what Challenger and same-rank samples read. Run `organize-matches` against `lol_coaching` to deduplicate and build those rows. The Discord database is not part of this app. Your games still come from the signed-in League client.
+
 If the URI is missing or the database cannot be read, your local games still load from the League client. Versus Challenger then says the Challenger data is unavailable.
 
 ## Updates from GitHub Releases
@@ -235,8 +237,9 @@ Upload the installer, the `.sig` file, and `latest.json` to the GitHub Release. 
 ## Project layout
 
 - `src/` — desktop UI
-- `src-tauri/` — Rust / Tauri backend, League client loader, MongoDB Challenger loader, coaching summaries, updater
+- `src-tauri/` — Rust / Tauri backend, League client loader, organized MongoDB comparisons, coaching summaries, updater
 - `src-tauri/fixtures/lcu/` — recorded League client payloads used by tests
+- `docs/match-data.md` — how stored matches are organized for patch-aware comparisons
 - `crates/lol-api/` — shared LCU client, Riot Games API client, and local rank-data crawler
 - `config.example.toml` — local config template
 - `public/` — champion, item, and splash images used by the example screens

@@ -1,13 +1,17 @@
 pub mod api;
 mod champions;
 mod coach;
-mod config;
+mod compare;
+pub mod config;
 #[cfg(test)]
 mod example;
 mod format;
 mod lcu;
 mod models;
-mod mongo;
+pub mod mongo;
+mod organize;
+mod patch;
+pub mod store;
 
 use base64::Engine;
 use champions::champion_id;
@@ -319,16 +323,24 @@ async fn load_challenger(config: &AppConfig) -> (Vec<GameRecord>, bool, Option<S
             Some("MongoDB is not configured, so Challenger comparison is unavailable.".into()),
         );
     }
-    match mongo::load_challenger(config).await {
-        Ok(games) if games.is_empty() => (
-            games,
-            true,
-            Some(format!(
+    match mongo::load(config).await {
+        Ok(loaded) if loaded.challenger_games.is_empty() => {
+            let mut detail = format!(
                 "Connected to MongoDB database {}, but no Challenger matches were found.",
                 config.mongodb_database
-            )),
-        ),
-        Ok(games) => (games, true, None),
+            );
+            detail.push_str(&comparison_note(&loaded));
+            (loaded.challenger_games, true, Some(detail))
+        }
+        Ok(loaded) => {
+            let detail = comparison_note(&loaded);
+            let detail = if detail.trim().is_empty() {
+                None
+            } else {
+                Some(detail.trim().to_string())
+            };
+            (loaded.challenger_games, true, detail)
+        }
         Err(err) => (
             Vec::new(),
             false,
@@ -492,6 +504,32 @@ fn asset_paths(kind: &str, key: &str) -> Vec<String> {
         }
         _ => Vec::new(),
     }
+}
+
+fn comparison_note(loaded: &mongo::LoadedData) -> String {
+    let mut parts = Vec::new();
+    if let Some(patch) = &loaded.meta.current_patch {
+        parts.push(format!(" Current patch {patch}."));
+    }
+    if loaded.meta.organized {
+        parts.push(" Comparison rows come from organized participant games.".into());
+    }
+    if !loaded.same_rank_games.is_empty() {
+        parts.push(format!(
+            " Same-rank sample: {} games.",
+            loaded.same_rank_games.len()
+        ));
+    }
+    if loaded
+        .meta
+        .challenger_window
+        .as_ref()
+        .map(|window| window.stale)
+        .unwrap_or(false)
+    {
+        parts.push(" Challenger sample is older than the current patch.".into());
+    }
+    parts.concat()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
