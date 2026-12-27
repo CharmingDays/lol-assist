@@ -1,0 +1,15 @@
+{
+  "metadata": { "matchId": "NA1_555000111" },
+  "info": {
+    "frameInterval": 60000,
+    "frames": [
+      {
+        "timestamp": 600000,
+        "participantFrames": {
+          "1": { "participantId": 1, "totalGold": 4200, "minionsKilled": 78, "jungleMinionsKilled": 4 }
+        },
+        "events": []
+      }
+    ]
+  }
+}

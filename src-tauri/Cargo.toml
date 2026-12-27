@@ -23,6 +23,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 anyhow = "1"
 futures = "0.3"
 tauri-plugin-process = "2.4.0"
+lol-api = { path = "../crates/lol-api" }
 
 [dev-dependencies]
 pretty_assertions = "1"

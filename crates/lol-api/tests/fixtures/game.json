@@ -1,0 +1,41 @@
+{
+  "gameId": 555000111,
+  "gameCreation": 1735300000000,
+  "gameDuration": 1845,
+  "gameMode": "CLASSIC",
+  "gameType": "MATCHED_GAME",
+  "mapId": 11,
+  "queueId": 420,
+  "platformId": "NA1",
+  "participantIdentities": [
+    {
+      "participantId": 1,
+      "player": {
+        "puuid": "fixture-puuid-0001",
+        "gameName": "FixturePlayer",
+        "tagLine": "NA1",
+        "summonerName": "FixturePlayer",
+        "platformId": "NA1"
+      }
+    }
+  ],
+  "participants": [
+    {
+      "participantId": 1,
+      "teamId": 100,
+      "championId": 103,
+      "timeline": { "lane": "MIDDLE", "role": "SOLO" },
+      "stats": {
+        "win": true,
+        "kills": 8,
+        "deaths": 3,
+        "assists": 11,
+        "goldEarned": 14200,
+        "totalMinionsKilled": 220,
+        "neutralMinionsKilled": 18,
+        "visionScore": 28
+      }
+    }
+  ],
+  "teams": []
+}

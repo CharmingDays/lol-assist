@@ -1,3 +1,4 @@
+pub mod api;
 mod coach;
 mod config;
 mod example;

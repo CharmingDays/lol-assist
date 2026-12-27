@@ -1,0 +1,19 @@
+{
+  "leagueId": "challenger-fixture",
+  "tier": "CHALLENGER",
+  "queue": "RANKED_SOLO_5x5",
+  "name": "Fixture Challenger",
+  "entries": [
+    {
+      "leagueId": "challenger-fixture",
+      "summonerId": "summoner-challenger",
+      "puuid": "challenger-puuid-0001",
+      "queueType": "RANKED_SOLO_5x5",
+      "tier": "CHALLENGER",
+      "rank": "I",
+      "leaguePoints": 1200,
+      "wins": 200,
+      "losses": 140
+    }
+  ]
+}
