@@ -16,7 +16,10 @@ pub mod store;
 use base64::Engine;
 use champions::champion_id;
 use config::AppConfig;
-use lcu::{discover_client, phase_is_in_game, phase_is_post_game, LcuClient};
+use lcu::{
+    asset_retrying, discover_client, phase_is_in_game, phase_is_post_game, phase_retrying,
+    snapshot_retrying, LcuClient,
+};
 use models::{
     ChartPoint, CsChart, Dashboard, DataStatus, GameRecord, GoldLeadChart, LastGameReview,
     PlayerIdentity, TrendsView, VersusView,
@@ -94,18 +97,17 @@ async fn client_phase(state: State<'_, AppState>) -> Result<String, String> {
         let cache = state.cache.lock().map_err(|err| err.to_string())?;
         cache.as_ref().and_then(|session| session.lcu.clone())
     };
-    if let Some(client) = client {
-        return client
-            .gameflow_phase()
-            .await
-            .map_err(|err| err.to_string());
-    }
-    match discover_client().and_then(|credentials| LcuClient::connect(credentials).ok()) {
-        Some(client) => client
-            .gameflow_phase()
-            .await
-            .map_err(|err| err.to_string()),
-        None => Ok("ClientNotRunning".into()),
+    match phase_retrying(client).await {
+        Ok(Some((fresh, phase))) => {
+            if let Ok(mut cache) = state.cache.lock() {
+                if let Some(session) = cache.as_mut() {
+                    session.lcu = Some(fresh);
+                }
+            }
+            Ok(phase)
+        }
+        Ok(None) => Ok("ClientNotRunning".into()),
+        Err(err) => Err(err.to_string()),
     }
 }
 
@@ -122,8 +124,15 @@ async fn asset_data_url(
     .ok_or_else(|| "League client is not connected".to_string())?;
 
     let paths = asset_paths(&kind, &key);
+    let mut client = client;
     for path in paths {
-        if let Ok(bytes) = client.asset_bytes(&path).await {
+        if let Ok((fresh, bytes)) = asset_retrying(client.clone(), &path).await {
+            client = fresh.clone();
+            if let Ok(mut cache) = state.cache.lock() {
+                if let Some(session) = cache.as_mut() {
+                    session.lcu = Some(fresh);
+                }
+            }
             if bytes.is_empty() {
                 continue;
             }
@@ -186,8 +195,8 @@ async fn build_session(config: &AppConfig) -> SessionCache {
         }
     };
 
-    let snapshot = match client.snapshot().await {
-        Ok(snapshot) => snapshot,
+    let (client, snapshot) = match snapshot_retrying(client).await {
+        Ok(loaded) => loaded,
         Err(err) => {
             return SessionCache {
                 dashboard: unavailable_dashboard(
@@ -205,7 +214,7 @@ async fn build_session(config: &AppConfig) -> SessionCache {
                 ),
                 player_games: Vec::new(),
                 challenger_games: Vec::new(),
-                lcu: Some(client),
+                lcu: None,
             };
         }
     };

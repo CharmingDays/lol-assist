@@ -27,6 +27,7 @@ let dismissedVersion = "";
 let downloadReceived = 0;
 let downloadTotal: number | null = null;
 let lastPhase = "";
+let clientCheckFailed = false;
 let reloadBusy = false;
 const iconCache = new Map<string, string>();
 
@@ -72,17 +73,34 @@ async function reloadDashboard() {
 
 async function watchClient() {
   if (reloadBusy) return;
+  const unavailable = !dashboard || dashboard.status.source !== "lcu";
   try {
     const phase = await invoke<string>("client_phase");
     const becameAvailable = lastPhase === "ClientNotRunning" && phase !== "ClientNotRunning";
     const gameEnded = isLivePhase(lastPhase) && !isLivePhase(phase);
+    const recovered = clientCheckFailed && phase !== "ClientNotRunning";
+    clientCheckFailed = false;
     lastPhase = phase;
-    if (becameAvailable || gameEnded || (!dashboard && phase !== "ClientNotRunning")) {
+    if (
+      becameAvailable ||
+      gameEnded ||
+      recovered ||
+      (unavailable && phase !== "ClientNotRunning")
+    ) {
       reloadBusy = true;
       await reloadDashboard();
     }
   } catch {
+    clientCheckFailed = true;
     lastPhase = "ClientNotRunning";
+    if (unavailable) {
+      reloadBusy = true;
+      try {
+        await reloadDashboard();
+      } catch {
+        // The unavailable screen stays until the next automatic check.
+      }
+    }
   } finally {
     reloadBusy = false;
   }

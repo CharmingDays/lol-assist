@@ -85,6 +85,11 @@ impl LcuClient {
         Ok(Self { http, credentials })
     }
 
+    #[cfg(test)]
+    pub fn port(&self) -> u16 {
+        self.credentials.port
+    }
+
     pub async fn snapshot(&self) -> Result<LcuSnapshot> {
         let summoner = self.get_json("/lol-summoner/v1/current-summoner").await?;
         let player = local_player_from_summoner(&summoner, self.region().await);
@@ -205,6 +210,60 @@ impl LcuClient {
             .json::<Value>()
             .await
             .map_err(|_| anyhow!("League client returned data that could not be read"))
+    }
+}
+
+/// Load a snapshot, and if the local request fails, read the League client again and retry once.
+pub async fn snapshot_retrying(client: LcuClient) -> Result<(LcuClient, LcuSnapshot)> {
+    match client.snapshot().await {
+        Ok(snapshot) => Ok((client, snapshot)),
+        Err(first_error) => {
+            let Some(credentials) = discover_client() else {
+                return Err(first_error);
+            };
+            let fresh = match LcuClient::connect(credentials) {
+                Ok(fresh) => fresh,
+                Err(_) => return Err(first_error),
+            };
+            match fresh.snapshot().await {
+                Ok(snapshot) => Ok((fresh, snapshot)),
+                Err(_) => Err(first_error),
+            }
+        }
+    }
+}
+
+/// Ask the cached client for the gameflow phase. If that local request fails, rediscover and retry.
+pub async fn phase_retrying(cached: Option<LcuClient>) -> Result<Option<(LcuClient, String)>> {
+    if let Some(client) = cached {
+        if let Ok(phase) = client.gameflow_phase().await {
+            return Ok(Some((client, phase)));
+        }
+    }
+    let Some(credentials) = discover_client() else {
+        return Ok(None);
+    };
+    let client = LcuClient::connect(credentials)?;
+    let phase = client.gameflow_phase().await?;
+    Ok(Some((client, phase)))
+}
+
+pub async fn asset_retrying(cached: LcuClient, path: &str) -> Result<(LcuClient, Vec<u8>)> {
+    match cached.asset_bytes(path).await {
+        Ok(bytes) => Ok((cached, bytes)),
+        Err(first_error) => {
+            let Some(credentials) = discover_client() else {
+                return Err(first_error);
+            };
+            let fresh = match LcuClient::connect(credentials) {
+                Ok(fresh) => fresh,
+                Err(_) => return Err(first_error),
+            };
+            match fresh.asset_bytes(path).await {
+                Ok(bytes) => Ok((fresh, bytes)),
+                Err(_) => Err(first_error),
+            }
+        }
     }
 }
 
@@ -643,6 +702,75 @@ mod tests {
         assert!(parse_lockfile("").is_none());
         assert!(read_lockfile(Path::new("/tmp/lol-assist-missing-lockfile")).is_none());
     }
+
+    #[tokio::test]
+    async fn failed_request_rediscovers_the_current_lockfile_and_retries() {
+        let _guard = LOCKFILE_ENV.lock().unwrap();
+        let dead_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for stream in dead_listener.incoming() {
+                drop(stream);
+            }
+        });
+        let dead_client = LcuClient::connect(LcuCredentials {
+            port: dead_port,
+            protocol: "http".into(),
+            password: "fixture-secret".into(),
+            source: "test".into(),
+        })
+        .unwrap();
+        let failed = dead_client.snapshot().await.unwrap_err().to_string();
+        assert!(failed.contains(&dead_port.to_string()));
+        assert!(!failed.contains("fixture-secret"));
+
+        let live = TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_port = live.local_addr().unwrap().port();
+        thread::spawn(move || serve_fixtures(live));
+        let lockfile = std::env::temp_dir().join(format!(
+            "lol-assist-lockfile-{}-{}",
+            std::process::id(),
+            live_port
+        ));
+        fs::write(
+            &lockfile,
+            format!("LeagueClient:1:{live_port}:fixture-secret:http"),
+        )
+        .unwrap();
+        unsafe {
+            env::set_var("LOL_ASSIST_LCU_LOCKFILE", &lockfile);
+        }
+
+        let retry_client = LcuClient::connect(LcuCredentials {
+            port: dead_port,
+            protocol: "http".into(),
+            password: "fixture-secret".into(),
+            source: "test".into(),
+        })
+        .unwrap();
+        let (fresh, snapshot) = snapshot_retrying(retry_client).await.unwrap();
+        assert_eq!(fresh.port(), live_port);
+        assert_eq!(snapshot.player.riot_id, "Kowaii#NA1");
+        assert_eq!(snapshot.games.len(), 1);
+
+        let dead_again = LcuClient::connect(LcuCredentials {
+            port: dead_port,
+            protocol: "http".into(),
+            password: "fixture-secret".into(),
+            source: "test".into(),
+        })
+        .unwrap();
+        let (fresh, phase) = phase_retrying(Some(dead_again)).await.unwrap().unwrap();
+        assert_eq!(fresh.port(), live_port);
+        assert_eq!(phase, "None");
+
+        unsafe {
+            env::remove_var("LOL_ASSIST_LCU_LOCKFILE");
+        }
+        let _ = fs::remove_file(lockfile);
+    }
+
+    static LOCKFILE_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[tokio::test]
     async fn mock_client_loads_signed_in_player_games() {
