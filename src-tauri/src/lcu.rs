@@ -1,0 +1,716 @@
+use crate::champions::champion_key;
+use crate::models::GameRecord;
+use crate::mongo::records_from_match;
+use anyhow::{anyhow, Context, Result};
+use base64::Engine;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::env;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use sysinfo::{ProcessesToUpdate, System};
+
+const MATCH_LIMIT: u32 = 50;
+
+#[derive(Clone)]
+pub struct LcuCredentials {
+    pub port: u16,
+    pub protocol: String,
+    password: String,
+    pub source: String,
+}
+
+impl LcuCredentials {
+    pub fn base_url(&self) -> String {
+        format!("{}://127.0.0.1:{}", self.protocol, self.port)
+    }
+
+    fn authorization(&self) -> String {
+        let raw = format!("riot:{}", self.password);
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(raw.as_bytes())
+        )
+    }
+}
+
+impl fmt::Debug for LcuCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LcuCredentials")
+            .field("port", &self.port)
+            .field("protocol", &self.protocol)
+            .field("password", &"<redacted>")
+            .field("source", &self.source)
+            .finish()
+    }
+}
+
+#[derive(Clone)]
+pub struct LcuClient {
+    http: reqwest::Client,
+    credentials: LcuCredentials,
+}
+
+impl fmt::Debug for LcuClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LcuClient")
+            .field("credentials", &self.credentials)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LocalPlayer {
+    pub riot_id: String,
+    pub region: String,
+    pub puuid: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct LcuSnapshot {
+    pub player: LocalPlayer,
+    pub phase: String,
+    pub games: Vec<GameRecord>,
+}
+
+impl LcuClient {
+    pub fn connect(credentials: LcuCredentials) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .timeout(Duration::from_secs(8))
+            .build()
+            .context("building the League client HTTP session")?;
+        Ok(Self { http, credentials })
+    }
+
+    pub async fn snapshot(&self) -> Result<LcuSnapshot> {
+        let summoner = self.get_json("/lol-summoner/v1/current-summoner").await?;
+        let player = local_player_from_summoner(&summoner, self.region().await);
+        if player.puuid.is_empty() {
+            return Err(anyhow!("League client did not return the signed-in player"));
+        }
+        let phase = self.gameflow_phase().await.unwrap_or_else(|_| "Unknown".into());
+        let champions = self.champion_names().await.unwrap_or_default();
+        let history = self
+            .get_json(&format!(
+                "/lol-match-history/v1/products/lol/{}/matches?begIndex=0&endIndex={MATCH_LIMIT}",
+                player.puuid
+            ))
+            .await?;
+        let listed = games_from_history(&history);
+        let mut games = Vec::new();
+        for summary in listed.into_iter().take(MATCH_LIMIT as usize) {
+            let game_id = json_u64(&summary, "gameId").unwrap_or(0);
+            if game_id == 0 {
+                continue;
+            }
+            let detail = match self
+                .get_json(&format!("/lol-match-history/v1/games/{game_id}"))
+                .await
+            {
+                Ok(detail) if participant_count(&detail) >= 2 => detail,
+                _ => summary,
+            };
+            let timeline = self
+                .get_json(&format!("/lol-match-history/v1/game-timelines/{game_id}"))
+                .await
+                .ok();
+            if let Some(record) = record_from_lcu_game(&detail, timeline.as_ref(), &player, &champions)
+            {
+                games.push(record);
+            }
+        }
+        games.sort_by(|a, b| b.ended_at_ms.cmp(&a.ended_at_ms));
+        Ok(LcuSnapshot {
+            player,
+            phase,
+            games,
+        })
+    }
+
+    pub async fn gameflow_phase(&self) -> Result<String> {
+        let value = self.get_json("/lol-gameflow/v1/gameflow-phase").await?;
+        Ok(value
+            .as_str()
+            .map(|text| text.to_string())
+            .unwrap_or_else(|| "Unknown".into()))
+    }
+
+    pub async fn asset_bytes(&self, path: &str) -> Result<Vec<u8>> {
+        let response = self
+            .http
+            .get(format!("{}{path}", self.credentials.base_url()))
+            .header("Authorization", self.credentials.authorization())
+            .header("Accept", "*/*")
+            .send()
+            .await
+            .map_err(|err| anyhow!(sanitize_error(&err.to_string(), &self.credentials.password)))?;
+        if !response.status().is_success() {
+            return Err(anyhow!("League client asset request failed"));
+        }
+        Ok(response
+            .bytes()
+            .await
+            .map_err(|_| anyhow!("League client asset response could not be read"))?
+            .to_vec())
+    }
+
+    async fn region(&self) -> String {
+        if let Ok(value) = self.get_json("/riotclient/region-locale").await {
+            if let Some(region) = value.get("region").and_then(|item| item.as_str()) {
+                return region_label(region);
+            }
+        }
+        "Unknown region".into()
+    }
+
+    async fn champion_names(&self) -> Result<HashMap<i32, String>> {
+        let value = self
+            .get_json("/lol-game-data/assets/v1/champion-summary.json")
+            .await?;
+        let mut map = HashMap::new();
+        if let Some(rows) = value.as_array() {
+            for row in rows {
+                let id = row.get("id").and_then(|item| item.as_i64()).unwrap_or(0) as i32;
+                let alias = row
+                    .get("alias")
+                    .and_then(|item| item.as_str())
+                    .or_else(|| row.get("name").and_then(|item| item.as_str()));
+                if id > 0 {
+                    if let Some(alias) = alias {
+                        map.insert(id, alias.to_string());
+                    }
+                }
+            }
+        }
+        Ok(map)
+    }
+
+    async fn get_json(&self, path: &str) -> Result<Value> {
+        let response = self
+            .http
+            .get(format!("{}{path}", self.credentials.base_url()))
+            .header("Authorization", self.credentials.authorization())
+            .header("Accept", "application/json")
+            .send()
+            .await
+            .map_err(|err| anyhow!(sanitize_error(&err.to_string(), &self.credentials.password)))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(anyhow!("League client request failed ({status})"));
+        }
+        response
+            .json::<Value>()
+            .await
+            .map_err(|_| anyhow!("League client returned data that could not be read"))
+    }
+}
+
+pub fn discover_client() -> Option<LcuCredentials> {
+    if let Ok(path) = env::var("LOL_ASSIST_LCU_LOCKFILE") {
+        if let Some(credentials) = read_lockfile(Path::new(&path)) {
+            return Some(credentials);
+        }
+    }
+    for path in lockfile_candidates() {
+        if let Some(credentials) = read_lockfile(&path) {
+            return Some(credentials);
+        }
+    }
+    credentials_from_processes()
+}
+
+pub fn parse_lockfile(contents: &str) -> Option<LcuCredentials> {
+    let parts: Vec<&str> = contents.trim().split(':').collect();
+    if parts.len() < 5 {
+        return None;
+    }
+    let port = parts[2].parse().ok()?;
+    let password = parts[3].trim();
+    let protocol = parts[4].trim().to_ascii_lowercase();
+    if password.is_empty() || !(protocol == "https" || protocol == "http") {
+        return None;
+    }
+    Some(LcuCredentials {
+        port,
+        protocol,
+        password: password.to_string(),
+        source: "lockfile".into(),
+    })
+}
+
+pub fn parse_process_command_line(command_line: &str) -> Option<LcuCredentials> {
+    let port = arg_value(command_line, "app-port")?.parse().ok()?;
+    let password = arg_value(command_line, "remoting-auth-token")?;
+    if password.is_empty() {
+        return None;
+    }
+    Some(LcuCredentials {
+        port,
+        protocol: "https".into(),
+        password,
+        source: "process".into(),
+    })
+}
+
+pub fn record_from_lcu_game(
+    game: &Value,
+    timeline: Option<&Value>,
+    player: &LocalPlayer,
+    champions: &HashMap<i32, String>,
+) -> Option<GameRecord> {
+    let normalized = normalize_lcu_game(game, champions);
+    let match_id = normalized
+        .pointer("/metadata/matchId")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let mut timeline_map = HashMap::new();
+    if let Some(timeline) = timeline {
+        timeline_map.insert(match_id, timeline.clone());
+    }
+    let mut records = records_from_match(
+        &normalized,
+        &timeline_map,
+        Some(&player.riot_id),
+        Some(&player.puuid),
+    );
+    records.pop()
+}
+
+pub fn normalize_lcu_game(game: &Value, champions: &HashMap<i32, String>) -> Value {
+    if game.get("info").is_some() && game.pointer("/info/participants").is_some() {
+        return game.clone();
+    }
+    let game_id = json_u64(game, "gameId").unwrap_or(0);
+    let platform = game
+        .get("platformId")
+        .and_then(|value| value.as_str())
+        .unwrap_or("NA1");
+    let identities = identity_map(game);
+    let mut participants = Vec::new();
+    if let Some(rows) = game.get("participants").and_then(|value| value.as_array()) {
+        for row in rows {
+            participants.push(normalize_participant(row, &identities, champions));
+        }
+    }
+    let duration = game.get("gameDuration").and_then(|value| value.as_i64()).unwrap_or(0);
+    let created = game.get("gameCreation").and_then(|value| value.as_i64()).unwrap_or(0);
+    let ended = if created > 0 {
+        created + duration.saturating_mul(1000)
+    } else {
+        0
+    };
+    json!({
+        "metadata": { "matchId": format!("{platform}_{game_id}") },
+        "info": {
+            "gameDuration": duration,
+            "gameCreation": created,
+            "gameEndTimestamp": ended,
+            "queueId": game.get("queueId").cloned().unwrap_or(json!(0)),
+            "participants": participants,
+        }
+    })
+}
+
+pub fn phase_is_in_game(phase: &str) -> bool {
+    matches!(
+        phase,
+        "GameStart" | "InProgress" | "Reconnect" | "WaitingForStats" | "PreEndOfGame"
+    )
+}
+
+pub fn phase_is_post_game(phase: &str) -> bool {
+    matches!(phase, "EndOfGame" | "WaitingForStats" | "PreEndOfGame")
+}
+
+fn local_player_from_summoner(summoner: &Value, region: String) -> LocalPlayer {
+    let game_name = summoner
+        .get("gameName")
+        .and_then(|value| value.as_str())
+        .filter(|value| !value.is_empty())
+        .or_else(|| summoner.get("displayName").and_then(|value| value.as_str()))
+        .unwrap_or("Unknown");
+    let tag = summoner
+        .get("tagLine")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let riot_id = if tag.is_empty() {
+        game_name.to_string()
+    } else {
+        format!("{game_name}#{tag}")
+    };
+    LocalPlayer {
+        riot_id,
+        region,
+        puuid: summoner
+            .get("puuid")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string(),
+    }
+}
+
+fn normalize_participant(
+    row: &Value,
+    identities: &HashMap<i32, Value>,
+    champions: &HashMap<i32, String>,
+) -> Value {
+    let stats = row.get("stats").unwrap_or(row);
+    let participant_id = row
+        .get("participantId")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(0) as i32;
+    let identity = identities.get(&participant_id);
+    let player = identity.and_then(|value| value.get("player")).unwrap_or(&Value::Null);
+    let champion_id = row
+        .get("championId")
+        .and_then(|value| value.as_i64())
+        .or_else(|| stats.get("championId").and_then(|value| value.as_i64()))
+        .unwrap_or(0) as i32;
+    let champion = champions
+        .get(&champion_id)
+        .cloned()
+        .or_else(|| champion_key(champion_id).map(|name| name.to_string()))
+        .or_else(|| {
+            row.get("championName")
+                .and_then(|value| value.as_str())
+                .map(|name| name.to_string())
+        })
+        .unwrap_or_else(|| format!("Champion{champion_id}"));
+    let lane = row
+        .pointer("/timeline/lane")
+        .and_then(|value| value.as_str())
+        .or_else(|| row.get("teamPosition").and_then(|value| value.as_str()))
+        .unwrap_or("");
+    let role = row
+        .pointer("/timeline/role")
+        .and_then(|value| value.as_str())
+        .or_else(|| row.get("role").and_then(|value| value.as_str()))
+        .unwrap_or("");
+    let mut participant = json!({
+        "participantId": participant_id,
+        "teamId": row.get("teamId").cloned().unwrap_or(json!(0)),
+        "championId": champion_id,
+        "championName": champion,
+        "teamPosition": lcu_role(lane, role),
+        "puuid": player.get("puuid").cloned().unwrap_or(json!("")),
+        "riotIdGameName": player.get("gameName").cloned().or_else(|| player.get("summonerName").cloned()).unwrap_or(json!("")),
+        "riotIdTagline": player.get("tagLine").cloned().unwrap_or(json!("")),
+        "summonerName": player.get("summonerName").cloned().unwrap_or(json!("")),
+        "win": stats.get("win").cloned().unwrap_or(json!(false)),
+        "kills": stats.get("kills").cloned().unwrap_or(json!(0)),
+        "deaths": stats.get("deaths").cloned().unwrap_or(json!(0)),
+        "assists": stats.get("assists").cloned().unwrap_or(json!(0)),
+        "totalMinionsKilled": stats.get("totalMinionsKilled").cloned().unwrap_or(json!(0)),
+        "neutralMinionsKilled": stats.get("neutralMinionsKilled").cloned().unwrap_or(json!(0)),
+        "goldEarned": stats.get("goldEarned").cloned().unwrap_or(json!(0)),
+        "visionScore": stats.get("visionScore").cloned().unwrap_or(json!(0)),
+        "totalDamageDealtToChampions": stats.get("totalDamageDealtToChampions").cloned().unwrap_or(json!(0)),
+        "detectorWardsPlaced": stats.get("detectorWardsPlaced").cloned().unwrap_or(json!(0)),
+        "visionWardsBoughtInGame": stats.get("visionWardsBoughtInGame").cloned().unwrap_or(json!(0)),
+    });
+    if let Some(obj) = participant.as_object_mut() {
+        for slot in 0..7 {
+            let key = format!("item{slot}");
+            obj.insert(key.clone(), stats.get(&key).cloned().unwrap_or(json!(0)));
+        }
+    }
+    participant
+}
+
+fn identity_map(game: &Value) -> HashMap<i32, Value> {
+    let mut map = HashMap::new();
+    if let Some(rows) = game
+        .get("participantIdentities")
+        .and_then(|value| value.as_array())
+    {
+        for row in rows {
+            if let Some(id) = row.get("participantId").and_then(|value| value.as_i64()) {
+                map.insert(id as i32, row.clone());
+            }
+        }
+    }
+    map
+}
+
+fn lcu_role(lane: &str, role: &str) -> String {
+    let lane = lane.to_ascii_uppercase();
+    let role = role.to_ascii_uppercase();
+    match lane.as_str() {
+        "MIDDLE" | "MID" => "MIDDLE".into(),
+        "TOP" => "TOP".into(),
+        "JUNGLE" => "JUNGLE".into(),
+        "BOTTOM" | "BOT" if role.contains("SUPPORT") => "UTILITY".into(),
+        "BOTTOM" | "BOT" => "BOTTOM".into(),
+        _ if role.contains("SUPPORT") => "UTILITY".into(),
+        _ if role == "DUO_CARRY" => "BOTTOM".into(),
+        _ if !lane.is_empty() && lane != "NONE" => lane,
+        _ => "MIDDLE".into(),
+    }
+}
+
+fn games_from_history(history: &Value) -> Vec<Value> {
+    if let Some(games) = history.pointer("/games/games").and_then(|value| value.as_array()) {
+        return games.clone();
+    }
+    if let Some(games) = history.get("games").and_then(|value| value.as_array()) {
+        return games.clone();
+    }
+    Vec::new()
+}
+
+fn participant_count(game: &Value) -> usize {
+    game.get("participants")
+        .and_then(|value| value.as_array())
+        .map(|rows| rows.len())
+        .or_else(|| {
+            game.pointer("/info/participants")
+                .and_then(|value| value.as_array())
+                .map(|rows| rows.len())
+        })
+        .unwrap_or(0)
+}
+
+fn read_lockfile(path: &Path) -> Option<LcuCredentials> {
+    let contents = fs::read_to_string(path).ok()?;
+    let mut credentials = parse_lockfile(&contents)?;
+    credentials.source = format!("lockfile {}", path.display());
+    Some(credentials)
+}
+
+fn lockfile_candidates() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(dir) = env::var("LOL_LEAGUE_DIR") {
+        paths.push(PathBuf::from(dir).join("lockfile"));
+    }
+    if cfg!(windows) {
+        paths.push(PathBuf::from(r"C:\Riot Games\League of Legends\lockfile"));
+        paths.push(PathBuf::from(r"D:\Riot Games\League of Legends\lockfile"));
+        if let Ok(local) = env::var("LOCALAPPDATA") {
+            paths.push(PathBuf::from(local).join(r"Riot Games\League of Legends\lockfile"));
+        }
+    } else {
+        if let Ok(home) = env::var("HOME") {
+            paths.push(PathBuf::from(&home).join("Riot Games/League of Legends/lockfile"));
+            paths.push(
+                PathBuf::from(home)
+                    .join(".wine/drive_c/Riot Games/League of Legends/lockfile"),
+            );
+        }
+    }
+    paths
+}
+
+fn credentials_from_processes() -> Option<LcuCredentials> {
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::All, true);
+    for process in system.processes().values() {
+        let name = process.name().to_string_lossy();
+        if !name.eq_ignore_ascii_case("LeagueClientUx.exe")
+            && !name.eq_ignore_ascii_case("LeagueClientUx")
+            && !name.eq_ignore_ascii_case("LeagueClient.exe")
+            && !name.eq_ignore_ascii_case("LeagueClient")
+        {
+            continue;
+        }
+        let command = process
+            .cmd()
+            .iter()
+            .map(|part| part.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(mut credentials) = parse_process_command_line(&command) {
+            credentials.source = "process".into();
+            return Some(credentials);
+        }
+        if let Some(dir) = arg_value(&command, "install-directory") {
+            if let Some(credentials) = read_lockfile(&PathBuf::from(dir).join("lockfile")) {
+                return Some(credentials);
+            }
+        }
+    }
+    None
+}
+
+fn arg_value(command_line: &str, key: &str) -> Option<String> {
+    let needle = format!("--{key}=");
+    let start = command_line.find(&needle)? + needle.len();
+    let rest = &command_line[start..];
+    let value = if let Some(stripped) = rest.strip_prefix('"') {
+        stripped.split('"').next().unwrap_or("").to_string()
+    } else {
+        rest.split_whitespace().next().unwrap_or("").to_string()
+    };
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+fn region_label(region: &str) -> String {
+    match region.to_ascii_uppercase().as_str() {
+        "NA" | "NA1" => "North America".into(),
+        "EUW" | "EUW1" => "EU West".into(),
+        "EUNE" | "EUN1" => "EU Nordic & East".into(),
+        "KR" => "Korea".into(),
+        "BR" | "BR1" => "Brazil".into(),
+        "LAN" | "LA1" => "LAN".into(),
+        "LAS" | "LA2" => "LAS".into(),
+        "OCE" | "OC1" => "Oceania".into(),
+        "TR" | "TR1" => "Turkey".into(),
+        "RU" => "Russia".into(),
+        "JP" | "JP1" => "Japan".into(),
+        other => other.to_string(),
+    }
+}
+
+fn json_u64(value: &Value, key: &str) -> Option<u64> {
+    value.get(key).and_then(|item| {
+        item.as_u64()
+            .or_else(|| item.as_i64().map(|num| num as u64))
+            .or_else(|| item.as_str().and_then(|text| text.parse().ok()))
+    })
+}
+
+fn sanitize_error(message: &str, password: &str) -> String {
+    if password.is_empty() {
+        return "League client request failed".into();
+    }
+    message.replace(password, "<redacted>")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn fixture(name: &str) -> Value {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/lcu")
+            .join(name);
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn lockfile_parser_reads_port_and_hides_password_in_debug() {
+        let credentials = parse_lockfile("LeagueClient:4242:53111:fixture-secret:https").unwrap();
+        assert_eq!(credentials.port, 53111);
+        assert_eq!(credentials.protocol, "https");
+        let debug = format!("{credentials:?}");
+        assert!(!debug.contains("fixture-secret"));
+        assert!(debug.contains("<redacted>"));
+    }
+
+    #[test]
+    fn process_command_line_reads_port_and_token() {
+        let line = r#""C:\Riot Games\League of Legends\LeagueClientUx.exe" --app-port=51234 --install-directory="C:\Riot Games\League of Legends" --remoting-auth-token=fixture-secret --region=NA"#;
+        let credentials = parse_process_command_line(line).unwrap();
+        assert_eq!(credentials.port, 51234);
+        assert_eq!(credentials.source, "process");
+        assert!(!format!("{credentials:?}").contains("fixture-secret"));
+    }
+
+    #[test]
+    fn converts_recorded_lcu_game_into_the_local_player_record() {
+        let game = fixture("game.json");
+        let timeline = fixture("timeline.json");
+        let player = LocalPlayer {
+            riot_id: "Kowaii#NA1".into(),
+            region: "North America".into(),
+            puuid: "puuid-kowaii".into(),
+        };
+        let record = record_from_lcu_game(&game, Some(&timeline), &player, &HashMap::new()).unwrap();
+        assert_eq!(record.champion, "Ahri");
+        assert_eq!(record.opponent, "Syndra");
+        assert_eq!(record.role, "Mid lane");
+        assert_eq!(record.kills, 8);
+        assert_eq!(record.deaths, 3);
+        assert_eq!(record.assists, 11);
+        assert_eq!(record.cs, 241);
+        assert!(record.won);
+        assert_eq!(record.cs_at_10, Some(78));
+        assert_eq!(record.death_minutes.len(), 3);
+    }
+
+    #[test]
+    fn missing_lockfile_does_not_parse() {
+        assert!(parse_lockfile("").is_none());
+        assert!(read_lockfile(Path::new("/tmp/lol-assist-missing-lockfile")).is_none());
+    }
+
+    #[tokio::test]
+    async fn mock_client_loads_signed_in_player_games() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || serve_fixtures(listener));
+        let client = LcuClient::connect(LcuCredentials {
+            port,
+            protocol: "http".into(),
+            password: "fixture-secret".into(),
+            source: "test".into(),
+        })
+        .unwrap();
+        let snapshot = client.snapshot().await.unwrap();
+        assert_eq!(snapshot.player.riot_id, "Kowaii#NA1");
+        assert_eq!(snapshot.player.puuid, "puuid-kowaii");
+        assert_eq!(snapshot.games.len(), 1);
+        assert_eq!(snapshot.games[0].champion, "Ahri");
+        assert_eq!(snapshot.games[0].kda_tuple(), (8, 3, 11));
+    }
+
+    impl GameRecord {
+        fn kda_tuple(&self) -> (i32, i32, i32) {
+            (self.kills, self.deaths, self.assists)
+        }
+    }
+
+    fn serve_fixtures(listener: TcpListener) {
+        for _ in 0..12 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0_u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..n]);
+            if !request.contains("Basic ") {
+                let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+                continue;
+            }
+            let body = if request.contains("/lol-summoner/v1/current-summoner") {
+                fs::read_to_string(fixture_path("current-summoner.json")).unwrap()
+            } else if request.contains("/riotclient/region-locale") {
+                r#"{"region":"NA","locale":"en_US"}"#.into()
+            } else if request.contains("/lol-gameflow/v1/gameflow-phase") {
+                "\"None\"".into()
+            } else if request.contains("/lol-game-data/assets/v1/champion-summary.json") {
+                fs::read_to_string(fixture_path("champion-summary.json")).unwrap()
+            } else if request.contains("/matches?") {
+                fs::read_to_string(fixture_path("match-history.json")).unwrap()
+            } else if request.contains("/game-timelines/") {
+                fs::read_to_string(fixture_path("timeline.json")).unwrap()
+            } else if request.contains("/lol-match-history/v1/games/") {
+                fs::read_to_string(fixture_path("game.json")).unwrap()
+            } else {
+                "{}".into()
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    }
+
+    fn fixture_path(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures/lcu")
+            .join(name)
+    }
+}

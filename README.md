@@ -8,7 +8,7 @@ The window has three screens:
 - **Trends** — recent games, with Last 10 / Last 20 / Last 50
 - **Versus Challenger** — your champion sample beside stored Challenger games
 
-When no data source is configured, every screen uses clearly labeled **Example data** so the layout can be opened and reviewed. The app does not call the Riot API.
+The app reads the signed-in player's finished games from the League client on the same PC. If the client is not running, the window says so. It does not present example games as your match history. The app does not call the Riot API.
 
 ## Requirements
 
@@ -37,12 +37,30 @@ On Windows this creates an installer under `src-tauri/target/release/bundle/`. S
 
 ## How data is loaded
 
-The UI always opens. Data comes from the first source that works:
+The UI always opens. Your games come from the local League Client API. Challenger comparison still comes from MongoDB.
 
-1. **MongoDB**, if a URI is configured
-2. **Example data**, if MongoDB is missing, unreachable, or has no usable player games
+1. **League client (LCU)** on this PC supplies the signed-in player and that player's finished matches.
+2. **MongoDB** database `lol_coaching` supplies stored Challenger match details and timelines.
+3. If the League client is not running, or you are not signed in, the screens say that plainly. They do not fall back to example games labeled as real.
 
-Challenger match details and timelines live in MongoDB database `lol_coaching`. That collector copy is not stored in this repo. Your own match history is not collected yet. Until player matches exist, the app keeps showing labeled example player games even if Challenger documents can be read.
+Feedback is shown after a game ends. While a game is in progress, the Last game screen stays on the previous finished match.
+
+The local player is the account currently signed in to the League client. The app reads Riot ID (`gameName#tagLine`), region, and PUUID from `/lol-summoner/v1/current-summoner`. It does not ask you to type a Riot ID for the main screens.
+
+Client credentials come from the League `lockfile`, or from the `LeagueClientUx` process command line (`--app-port` and `--remoting-auth-token`). The password stays in memory. It is not logged, displayed, or written to the repo.
+
+LCU endpoints used:
+
+- `GET /lol-summoner/v1/current-summoner`
+- `GET /riotclient/region-locale`
+- `GET /lol-gameflow/v1/gameflow-phase`
+- `GET /lol-match-history/v1/products/lol/{puuid}/matches`
+- `GET /lol-match-history/v1/games/{gameId}`
+- `GET /lol-match-history/v1/game-timelines/{gameId}`
+- `GET /lol-game-data/assets/v1/champion-summary.json`
+- champion, item, and splash assets from `/lol-game-data/assets/v1/`
+
+The client uses a local HTTPS port and a self-signed certificate. Requests go only to `127.0.0.1`.
 
 ### Configure MongoDB
 
@@ -65,20 +83,18 @@ copy config.example.toml config.toml
 
 `config.toml` is gitignored. You can also point `LOL_ASSIST_CONFIG` at a config file outside the repo.
 
-The app looks for Riot Match-V5 shaped documents:
+The Challenger loader looks for Riot Match-V5 shaped documents:
 
 | Role | Default collection | Also tried |
 | --- | --- | --- |
 | Challenger match details | `matches` | `match_details`, `challenger_matches` |
 | Challenger timelines | `timelines` | `match_timelines` |
-| Your match details | `player_matches` | `user_matches`, `my_matches` |
-| Your timelines | `player_timelines` | `user_timelines` |
 
-If your games are not in a player collection, the loader also searches the Challenger match collection for your Riot ID or PUUID.
+Player match collections may still exist in the database. The three screens use the signed-in League client account for your games.
 
 A document should look like a Riot match or timeline payload, with `metadata.matchId` and `info.participants` / `info.frames`. Collection names can be changed in config.
 
-If the URI is set but the database cannot be read, the window still opens on labeled example data and Settings explains the failure.
+If the URI is missing or the database cannot be read, your local games still load from the League client. Versus Challenger then says the Challenger data is unavailable.
 
 ## Updates from GitHub Releases
 
@@ -149,6 +165,7 @@ Upload the installer, the `.sig` file, and `latest.json` to the GitHub Release. 
 ## Project layout
 
 - `src/` — desktop UI
-- `src-tauri/` — Rust / Tauri backend, MongoDB loader, coaching summaries, updater
+- `src-tauri/` — Rust / Tauri backend, League client loader, MongoDB Challenger loader, coaching summaries, updater
+- `src-tauri/fixtures/lcu/` — recorded League client payloads used by tests
 - `config.example.toml` — local config template
 - `public/` — champion, item, and splash images used by the example screens

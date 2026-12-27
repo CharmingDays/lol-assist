@@ -82,15 +82,21 @@ pub fn last_game_review(games: &[GameRecord], challenger: &[GameRecord]) -> Opti
         });
     }
 
-    let chall_wards = if chall.games > 0 { chall.control_wards } else { 2.6 };
     takeaways.push(Takeaway {
         kind: "next".into(),
         label: "Next game".into(),
         title: "Buy two control wards before 15 minutes".into(),
-        body: format!(
-            "You bought {} this game. Challenger {} players average {:.1} a game.",
-            game.control_wards, game.champion, chall_wards
-        ),
+        body: if chall.games > 0 {
+            format!(
+                "You bought {} this game. Challenger {} players average {:.1} a game.",
+                game.control_wards, game.champion, chall.control_wards
+            )
+        } else {
+            format!(
+                "You bought {} this game. Challenger comparison needs the stored MongoDB matches.",
+                game.control_wards
+            )
+        },
     });
 
     Some(LastGameReview {
@@ -169,9 +175,7 @@ pub fn trends_view(games: &[GameRecord], challenger: &[GameRecord], range: u32) 
 
     TrendsView {
         title: format!("Your last {range} games"),
-        subtitle: format!(
-            "{wins} wins, {losses} losses. Mid lane, Ranked Solo/Duo."
-        ),
+        subtitle: format!("{wins} wins, {losses} losses."),
         range,
         cards: vec![
             TrendCard {
@@ -180,8 +184,8 @@ pub fn trends_view(games: &[GameRecord], challenger: &[GameRecord], range: u32) 
                 delta: trend_delta(recent.cs_min - previous.cs_min, true, range),
                 tone: tone_higher(recent.cs_min, previous.cs_min),
                 series: sample.iter().rev().map(|game| per_min(game.cs as f64, game.duration_secs)).collect(),
-                challenger_mid: if chall.games > 0 { chall.cs_min } else { 8.3 },
-                challenger_label: format!("Challenger mid {:.1}", if chall.games > 0 { chall.cs_min } else { 8.3 }),
+                challenger_mid: if chall.games > 0 { chall.cs_min } else { 0.0 },
+                challenger_label: challenger_label(chall.games, &format!("{:.1}", chall.cs_min)),
             },
             TrendCard {
                 label: "Deaths per game".into(),
@@ -189,8 +193,8 @@ pub fn trends_view(games: &[GameRecord], challenger: &[GameRecord], range: u32) 
                 delta: trend_delta(previous.deaths - recent.deaths, true, range),
                 tone: tone_higher(previous.deaths, recent.deaths),
                 series: sample.iter().rev().map(|game| game.deaths as f64).collect(),
-                challenger_mid: if chall.games > 0 { chall.deaths } else { 4.4 },
-                challenger_label: format!("Challenger mid {:.1}", if chall.games > 0 { chall.deaths } else { 4.4 }),
+                challenger_mid: if chall.games > 0 { chall.deaths } else { 0.0 },
+                challenger_label: challenger_label(chall.games, &format!("{:.1}", chall.deaths)),
             },
             TrendCard {
                 label: "Vision score per minute".into(),
@@ -198,8 +202,8 @@ pub fn trends_view(games: &[GameRecord], challenger: &[GameRecord], range: u32) 
                 delta: trend_delta(recent.vision_min - previous.vision_min, true, range),
                 tone: tone_higher(recent.vision_min, previous.vision_min),
                 series: sample.iter().rev().map(|game| per_min(game.vision as f64, game.duration_secs)).collect(),
-                challenger_mid: if chall.games > 0 { chall.vision_min } else { 0.92 },
-                challenger_label: format!("Challenger mid {:.2}", if chall.games > 0 { chall.vision_min } else { 0.92 }),
+                challenger_mid: if chall.games > 0 { chall.vision_min } else { 0.0 },
+                challenger_label: challenger_label(chall.games, &format!("{:.2}", chall.vision_min)),
             },
             TrendCard {
                 label: "Gold per minute".into(),
@@ -207,8 +211,8 @@ pub fn trends_view(games: &[GameRecord], challenger: &[GameRecord], range: u32) 
                 delta: trend_delta(recent.gold_min - previous.gold_min, false, range),
                 tone: tone_higher(recent.gold_min, previous.gold_min),
                 series: sample.iter().rev().map(|game| per_min(game.gold as f64, game.duration_secs)).collect(),
-                challenger_mid: if chall.games > 0 { chall.gold_min } else { 438.0 },
-                challenger_label: format!("Challenger mid {:.0}", if chall.games > 0 { chall.gold_min } else { 438.0 }),
+                challenger_mid: if chall.games > 0 { chall.gold_min } else { 0.0 },
+                challenger_label: challenger_label(chall.games, &format!("{:.0}", chall.gold_min)),
             },
         ],
         games: sample.iter().take(8).map(recent_game).collect(),
@@ -262,12 +266,23 @@ pub fn versus_view(
 
     VersusView {
         title: format!("{champion} mid, you and Challenger"),
-        subtitle: format!(
-            "Your last {} {champion} games beside {} {champion} games from NA Challenger players.",
-            you.len(),
-            them.len()
-        ),
-        summary: format!("You are ahead in {ahead} stats and behind in {behind}"),
+        subtitle: if them.is_empty() {
+            format!(
+                "Your last {} {champion} games. Challenger comparison needs the MongoDB match data.",
+                you.len()
+            )
+        } else {
+            format!(
+                "Your last {} {champion} games beside {} {champion} games from stored Challenger matches.",
+                you.len(),
+                them.len()
+            )
+        },
+        summary: if them.is_empty() {
+            "Challenger match data is not available".into()
+        } else {
+            format!("You are ahead in {ahead} stats and behind in {behind}")
+        },
         champion: champion.into(),
         role: role.into(),
         sample: sample.into(),
@@ -292,6 +307,14 @@ struct Averages {
     damage_share: f64,
     control_wards: f64,
     cs_at_10: f64,
+}
+
+fn challenger_label(games: usize, value: &str) -> String {
+    if games > 0 {
+        format!("Challenger {value}")
+    } else {
+        "Challenger data unavailable".into()
+    }
 }
 
 fn averages(games: &[GameRecord]) -> Averages {
@@ -509,21 +532,33 @@ fn change_notes(sample: &[GameRecord], recent: &Averages, previous: &Averages, c
         notes.push(ChangeNote {
             tone: "keep".into(),
             title: "You are dying less".into(),
-            body: format!(
-                "{:.1} deaths a game over your last 10. Challenger mids average {:.1}.",
-                recent.deaths,
-                if chall.games > 0 { chall.deaths } else { 4.4 }
-            ),
+            body: if chall.games > 0 {
+                format!(
+                    "{:.1} deaths a game over your last 10. Challenger players average {:.1}.",
+                    recent.deaths, chall.deaths
+                )
+            } else {
+                format!(
+                    "{:.1} deaths a game over your last 10.",
+                    recent.deaths
+                )
+            },
         });
     }
     notes.push(ChangeNote {
         tone: "keep".into(),
         title: "Your farming is improving".into(),
-        body: format!(
-            "{:.1} CS a minute over the latest games. Challenger mids are at {:.1}.",
-            recent.cs_min,
-            if chall.games > 0 { chall.cs_min } else { 8.3 }
-        ),
+        body: if chall.games > 0 {
+            format!(
+                "{:.1} CS a minute over the latest games. Challenger players are at {:.1}.",
+                recent.cs_min, chall.cs_min
+            )
+        } else {
+            format!(
+                "{:.1} CS a minute over the latest games.",
+                recent.cs_min
+            )
+        },
     });
     if let Some(best) = strongest_pick(sample) {
         notes.push(best);

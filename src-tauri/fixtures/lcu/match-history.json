@@ -1,0 +1,39 @@
+{
+  "accountId": 1001,
+  "games": {
+    "gameCount": 1,
+    "games": [
+      {
+        "gameId": 501,
+        "gameCreation": 1798340000000,
+        "gameDuration": 1902,
+        "queueId": 420,
+        "platformId": "NA1",
+        "participants": [
+          {
+            "participantId": 1,
+            "teamId": 100,
+            "championId": 103,
+            "stats": {
+              "win": true,
+              "kills": 8,
+              "deaths": 3,
+              "assists": 11
+            }
+          }
+        ],
+        "participantIdentities": [
+          {
+            "participantId": 1,
+            "player": {
+              "puuid": "puuid-kowaii",
+              "gameName": "Kowaii",
+              "tagLine": "NA1",
+              "summonerName": "Kowaii"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use crate::models::*;
 
 pub fn dashboard(riot_id: &str, region: &str) -> Dashboard {
