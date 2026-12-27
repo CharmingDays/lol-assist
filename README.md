@@ -169,7 +169,7 @@ The Challenger loader looks for Riot Match-V5 shaped documents:
 
 Player match collections may still exist in the database. The three screens use the signed-in League client account for your games.
 
-A document should look like a Riot match or timeline payload, with `metadata.matchId` and `info.participants` / `info.frames`. Collection names can be changed in config.
+A document should look like a Riot match or timeline payload, with `metadata.matchId` and `info.participants` / `info.frames`. Collector documents that store the same payload under `match` or `timeline` are also read. Collection names can be changed in config.
 
 Stored matches are organized for comparison in `docs/match-data.md`. Unique `matchId` values, patch (`15.24` from `gameVersion`), tracked player-match links, and the `match_participants` comparison rows are what Challenger and same-rank samples read. Run `organize-matches` against `lol_coaching` to deduplicate and build those rows. The Discord database is not part of this app. Your games still come from the signed-in League client.
 
