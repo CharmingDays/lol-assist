@@ -19,13 +19,35 @@ let versusChampion = "Ahri";
 let versusRole = "Mid lane";
 let versusSample = "Last 9 games";
 let pendingUpdate: Update | null = null;
+let updatePhase: UpdatePhase = "idle";
 let updateStatus = "Updates come from GitHub Releases for CharmingDays/lol-assist.";
+let updateError = "";
 let updateBusy = false;
+let dismissedVersion = "";
+let downloadReceived = 0;
+let downloadTotal: number | null = null;
 let lastPhase = "";
 let reloadBusy = false;
 const iconCache = new Map<string, string>();
 
+type UpdatePhase =
+  | "idle"
+  | "checking"
+  | "available"
+  | "downloading"
+  | "installing"
+  | "ready"
+  | "current"
+  | "failed";
+
 async function boot() {
+  const preview = updatePreviewName();
+  if (preview) {
+    dashboard = previewDashboard();
+    applyUpdatePreview(preview);
+    render();
+    return;
+  }
   renderShell("Loading your games from the League client…");
   try {
     await reloadDashboard();
@@ -88,7 +110,7 @@ function render() {
       <div class="shell">
         ${sidebar(dashboard)}
         <main class="content">
-          ${updateBanner()}
+          ${updateSurface()}
           ${screenHtml(dashboard)}
         </main>
       </div>
@@ -106,6 +128,7 @@ function titlebar(label: string) {
         <span class="app-name">LoL Coaching</span>
       </div>
       <div class="title-right">
+        ${updateChip()}
         <span class="source-label">${escapeHtml(label)}</span>
         <button class="win-btn" data-win="min" aria-label="Minimize">${iconMin()}</button>
         <button class="win-btn" data-win="max" aria-label="Maximize">${iconMax()}</button>
@@ -378,10 +401,14 @@ function settingsPanel(data: Dashboard) {
         <p class="muted">${escapeHtml(data.status.detail)}</p>
         <p class="muted">Config file: ${escapeHtml(data.status.configPath ?? "not found, using defaults")}</p>
         <p class="muted">Your games come from the League client on this PC. Challenger matches come from MongoDB. The app never needs a Riot API key, and it does not show the client password.</p>
-        <p><strong>Updates</strong><br />${escapeHtml(updateStatus)}</p>
+        <div class="settings-update">
+          <div class="update-kicker">Updates</div>
+          ${settingsUpdateBody()}
+        </div>
         <div class="settings-actions">
-          <button class="primary" id="check-updates" ${updateBusy ? "disabled" : ""}>Check for updates</button>
-          ${pendingUpdate ? `<button class="primary" id="install-update" ${updateBusy ? "disabled" : ""}>Install ${escapeHtml(pendingUpdate.version)}</button>` : ""}
+          <button class="ghost" id="check-updates" ${updateBusy ? "disabled" : ""}>Check for updates</button>
+          ${pendingUpdate && updatePhase !== "ready" ? `<button class="update-install" id="install-update" ${updateBusy ? "disabled" : ""}>Install ${escapeHtml(pendingUpdate.version)}</button>` : ""}
+          ${updatePhase === "ready" ? `<button class="update-install" id="restart-update">Restart now</button>` : ""}
           <button class="primary" id="settings-ok">Close</button>
         </div>
       </div>
@@ -422,8 +449,34 @@ function bindUi() {
   document.querySelector("#install-update")?.addEventListener("click", () => {
     void installPendingUpdate();
   });
-  document.querySelector("#banner-install")?.addEventListener("click", () => {
+  document.querySelector("#notice-install")?.addEventListener("click", () => {
     void installPendingUpdate();
+  });
+  document.querySelector("#notice-later")?.addEventListener("click", () => {
+    if (pendingUpdate) dismissedVersion = pendingUpdate.version;
+    if (updatePhase === "available") updatePhase = "idle";
+    render();
+  });
+  document.querySelector("#update-dismiss")?.addEventListener("click", () => {
+    if (updatePhase === "current" || updatePhase === "failed") {
+      updatePhase = pendingUpdate ? "available" : "idle";
+      updateError = "";
+      render();
+    }
+  });
+  document.querySelector("#update-retry")?.addEventListener("click", () => {
+    if (pendingUpdate && updateError.startsWith("Install")) void installPendingUpdate();
+    else void checkForUpdates(true);
+  });
+  document.querySelectorAll<HTMLButtonElement>("#restart-update").forEach((button) => {
+    button.onclick = () => {
+      void relaunch();
+    };
+  });
+  document.querySelector("#update-chip")?.addEventListener("click", () => {
+    dismissedVersion = "";
+    if (pendingUpdate) updatePhase = "available";
+    render();
   });
   document.querySelector("#settings-close")?.addEventListener("click", (event) => {
     if (event.target === event.currentTarget) {
@@ -456,12 +509,249 @@ function bindUi() {
   });
 }
 
-function updateBanner() {
-  if (!pendingUpdate) return "";
-  return `<div class="update-banner">
-    <span>Version ${escapeHtml(pendingUpdate.version)} is available from GitHub Releases.</span>
-    <button class="primary" id="banner-install" ${updateBusy ? "disabled" : ""}>Download and install</button>
-  </div>`;
+function updatePreviewName() {
+  if (!import.meta.env.DEV) return "";
+  return new URLSearchParams(window.location.search).get("updatePreview") ?? "";
+}
+
+function previewDashboard(): Dashboard {
+  return {
+    player: { riotId: "League client not running", region: "North America" },
+    status: {
+      source: "lcu-unavailable",
+      sourceLabel: "League client not running",
+      mongodbConfigured: false,
+      mongodbConnected: false,
+      challengerMatches: 0,
+      playerMatches: 0,
+      configPath: null,
+      detail:
+        "League client is not running. Open League of Legends on this PC and sign in. LoL Coaching reads your finished games from the local client.",
+    },
+    lastGame: {
+      champion: "",
+      role: "",
+      opponent: "",
+      result: "",
+      won: false,
+      queue: "",
+      duration: "",
+      endedAgo: "",
+      kda: "",
+      items: [],
+      stats: [],
+      summaryTitle: "",
+      summaryBody: "",
+      takeaways: [],
+      goldLead: { points: [], deaths: [], yMax: 1 },
+      keyMoments: [],
+    },
+    trends: {
+      title: "",
+      subtitle: "",
+      range: 20,
+      cards: [],
+      games: [],
+      changes: [],
+    },
+    versus: {
+      title: "",
+      subtitle: "",
+      champion: "Ahri",
+      role: "Mid lane",
+      sample: "Last 9 games",
+      champions: [],
+      roles: [],
+      samples: [],
+      summary: "",
+      groups: [],
+      csChart: { you: [], challenger: [], youEnd: 0, challengerEnd: 0, yMax: 1 },
+      startNotes: [],
+    },
+  };
+}
+
+function applyUpdatePreview(name: string) {
+  pendingUpdate = {
+    version: "0.2.0",
+    currentVersion: "0.1.0",
+  } as Update;
+  downloadReceived = 18_400_000;
+  downloadTotal = 29_600_000;
+  updateError = "";
+  dismissedVersion = "";
+  if (name === "checking") {
+    pendingUpdate = null;
+    updatePhase = "checking";
+    updateStatus = "Checking GitHub Releases…";
+    return;
+  }
+  if (name === "downloading") {
+    updatePhase = "downloading";
+    updateStatus = "Downloading version 0.2.0…";
+    return;
+  }
+  if (name === "installing") {
+    updatePhase = "installing";
+    updateStatus = "Installing the signed update…";
+    return;
+  }
+  if (name === "ready") {
+    updatePhase = "ready";
+    updateStatus = "Version 0.2.0 is installed. Restart to finish.";
+    return;
+  }
+  if (name === "current") {
+    pendingUpdate = null;
+    updatePhase = "current";
+    updateStatus = "This install is up to date.";
+    return;
+  }
+  if (name === "failed-check") {
+    pendingUpdate = null;
+    updatePhase = "failed";
+    updateError = "Check failed. GitHub Releases could not be reached.";
+    updateStatus = updateError;
+    return;
+  }
+  if (name === "failed-install") {
+    updatePhase = "failed";
+    updateError = "Install failed. The signed update could not be installed.";
+    updateStatus = updateError;
+    return;
+  }
+  updatePhase = "available";
+  updateStatus = "Version 0.2.0 is available.";
+}
+
+function updateChip() {
+  if (!pendingUpdate || dismissedVersion !== pendingUpdate.version) return "";
+  if (updatePhase === "downloading" || updatePhase === "installing" || updatePhase === "ready") return "";
+  return `<button class="update-chip" id="update-chip">Update ${escapeHtml(pendingUpdate.version)}</button>`;
+}
+
+function updateSurface() {
+  if (updatePhase === "checking") {
+    return progressCard("Checking for updates", "Looking up the latest signed release on GitHub.", null);
+  }
+  if (updatePhase === "downloading") {
+    const percent = downloadPercent();
+    const detail =
+      percent === null
+        ? `${formatBytes(downloadReceived)} downloaded`
+        : `${percent}% · ${formatBytes(downloadReceived)}${downloadTotal ? ` of ${formatBytes(downloadTotal)}` : ""}`;
+    return progressCard(`Downloading ${pendingUpdate?.version ?? "update"}`, detail, percent);
+  }
+  if (updatePhase === "installing") {
+    return progressCard("Installing update", "The download finished. The signed installer is being applied.", 100);
+  }
+  if (updatePhase === "ready") {
+    return `
+      <section class="update-card ready" role="status">
+        <div class="update-mark ready-mark">✓</div>
+        <div class="update-copy">
+          <div class="update-kicker">Ready to restart</div>
+          <h2>Version ${escapeHtml(pendingUpdate?.version ?? "")} is installed</h2>
+          <p>Restart LoL Coaching to open the new version. Your games stay on this PC.</p>
+        </div>
+        <div class="update-actions">
+          <button class="update-install" id="restart-update">Restart now</button>
+        </div>
+      </section>
+    `;
+  }
+  if (updatePhase === "current") {
+    return `
+      <section class="update-card current" role="status">
+        <div class="update-mark current-mark">✓</div>
+        <div class="update-copy">
+          <div class="update-kicker">Up to date</div>
+          <h2>This install is current</h2>
+          <p>${escapeHtml(updateStatus)}</p>
+        </div>
+        <div class="update-actions">
+          <button class="ghost" id="update-dismiss">Dismiss</button>
+        </div>
+      </section>
+    `;
+  }
+  if (updatePhase === "failed") {
+    return `
+      <section class="update-card failed" role="alert">
+        <div class="update-mark failed-mark">!</div>
+        <div class="update-copy">
+          <div class="update-kicker">${updateError.startsWith("Install") ? "Install failed" : "Update check failed"}</div>
+          <h2>${updateError.startsWith("Install") ? "The update did not install" : "Could not check for updates"}</h2>
+          <p>${escapeHtml(updateError || updateStatus)}</p>
+        </div>
+        <div class="update-actions">
+          <button class="update-install" id="update-retry">Try again</button>
+          <button class="ghost" id="update-dismiss">Dismiss</button>
+        </div>
+      </section>
+    `;
+  }
+  if (pendingUpdate && dismissedVersion !== pendingUpdate.version) {
+    return `
+      <section class="update-card available" role="status">
+        <div class="update-mark">↑</div>
+        <div class="update-copy">
+          <div class="update-kicker">Update available</div>
+          <h2>Version ${escapeHtml(pendingUpdate.version)} is ready</h2>
+          <p>A signed release is on GitHub Releases for CharmingDays/lol-assist. Install it to keep this window current.${pendingUpdate.currentVersion ? ` You are on ${escapeHtml(pendingUpdate.currentVersion)}.` : ""}</p>
+        </div>
+        <div class="update-actions">
+          <button class="update-install" id="notice-install" ${updateBusy ? "disabled" : ""}>Install update</button>
+          <button class="ghost" id="notice-later">Later</button>
+        </div>
+      </section>
+    `;
+  }
+  return "";
+}
+
+function progressCard(title: string, detail: string, percent: number | null) {
+  const width = percent === null ? 36 : Math.max(4, Math.min(100, percent));
+  return `
+    <section class="update-card progress" role="status" aria-live="polite">
+      <div class="update-mark spin-mark"></div>
+      <div class="update-copy">
+        <div class="update-kicker">Update in progress</div>
+        <h2>${escapeHtml(title)}</h2>
+        <p>${escapeHtml(detail)}</p>
+        <div class="update-track ${percent === null ? "indeterminate" : ""}">
+          <span style="width:${width}%"></span>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function settingsUpdateBody() {
+  if (updatePhase === "checking") return `<p class="update-settings-title">Checking GitHub Releases…</p>`;
+  if (updatePhase === "downloading") {
+    const percent = downloadPercent();
+    return `<p class="update-settings-title">Downloading ${escapeHtml(pendingUpdate?.version ?? "")}</p>
+      <p class="muted">${percent === null ? `${formatBytes(downloadReceived)} downloaded` : `${percent}% downloaded`}</p>
+      <div class="update-track ${percent === null ? "indeterminate" : ""}"><span style="width:${percent ?? 36}%"></span></div>`;
+  }
+  if (updatePhase === "installing") return `<p class="update-settings-title">Installing the signed update…</p>`;
+  if (updatePhase === "ready") return `<p class="update-settings-title">Ready to restart</p><p class="muted">Version ${escapeHtml(pendingUpdate?.version ?? "")} is installed.</p>`;
+  if (updatePhase === "current") return `<p class="update-settings-title">Up to date</p><p class="muted">${escapeHtml(updateStatus)}</p>`;
+  if (updatePhase === "failed") return `<p class="update-settings-title">${updateError.startsWith("Install") ? "Install failed" : "Check failed"}</p><p class="muted">${escapeHtml(updateError || updateStatus)}</p>`;
+  if (pendingUpdate) return `<p class="update-settings-title">Version ${escapeHtml(pendingUpdate.version)} is available</p><p class="muted">Signed release from GitHub Releases.</p>`;
+  return `<p class="muted">${escapeHtml(updateStatus)}</p>`;
+}
+
+function downloadPercent() {
+  if (!downloadTotal || downloadTotal <= 0) return null;
+  return Math.max(0, Math.min(100, Math.round((downloadReceived / downloadTotal) * 100)));
+}
+
+function formatBytes(value: number) {
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 async function updaterHeaders(): Promise<Record<string, string> | undefined> {
@@ -474,22 +764,28 @@ async function updaterHeaders(): Promise<Record<string, string> | undefined> {
 }
 
 async function checkForUpdates(fromSettings: boolean) {
+  if (updatePreviewName()) return;
   updateBusy = true;
-  if (fromSettings) {
-    updateStatus = "Checking GitHub Releases…";
-    render();
-  }
+  updatePhase = "checking";
+  updateError = "";
+  updateStatus = "Checking GitHub Releases…";
+  if (dashboard) render();
   try {
     const headers = await updaterHeaders();
     pendingUpdate = await check(headers ? { headers } : undefined);
     if (pendingUpdate) {
+      dismissedVersion = "";
+      updatePhase = "available";
       updateStatus = `Version ${pendingUpdate.version} is available.`;
     } else {
-      updateStatus = "This install is up to date, or no GitHub release is published yet.";
+      updatePhase = fromSettings ? "current" : "idle";
+      updateStatus = "This install is up to date, or no newer GitHub release is published.";
     }
   } catch (error) {
     pendingUpdate = null;
-    updateStatus = `Could not check GitHub Releases. ${String(error)}`;
+    updatePhase = "failed";
+    updateError = `Check failed. ${String(error)}`;
+    updateStatus = updateError;
   } finally {
     updateBusy = false;
     if (dashboard) render();
@@ -497,18 +793,38 @@ async function checkForUpdates(fromSettings: boolean) {
 }
 
 async function installPendingUpdate() {
-  if (!pendingUpdate) return;
+  if (!pendingUpdate || updatePreviewName()) return;
   updateBusy = true;
+  updatePhase = "downloading";
+  downloadReceived = 0;
+  downloadTotal = null;
+  updateError = "";
   updateStatus = `Downloading ${pendingUpdate.version}…`;
   render();
   try {
     const headers = await updaterHeaders();
-    await pendingUpdate.downloadAndInstall(undefined, headers ? { headers } : undefined);
-    updateStatus = "Update installed. Restarting…";
+    await pendingUpdate.downloadAndInstall((event) => {
+      if (event.event === "Started") {
+        downloadTotal = event.data.contentLength ?? null;
+        downloadReceived = 0;
+        updatePhase = "downloading";
+      } else if (event.event === "Progress") {
+        downloadReceived += event.data.chunkLength;
+        updatePhase = "downloading";
+      } else if (event.event === "Finished") {
+        updatePhase = "installing";
+        updateStatus = "Installing the signed update…";
+      }
+      render();
+    }, headers ? { headers } : undefined);
+    updatePhase = "ready";
+    updateBusy = false;
+    updateStatus = `Version ${pendingUpdate.version} is installed. Restart to finish.`;
     render();
-    await relaunch();
   } catch (error) {
-    updateStatus = `Update failed. ${String(error)}`;
+    updatePhase = "failed";
+    updateError = `Install failed. ${String(error)}`;
+    updateStatus = updateError;
     updateBusy = false;
     render();
   }

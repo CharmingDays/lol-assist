@@ -174,7 +174,7 @@ The installed app uses the Tauri updater. It checks:
 
 `https://github.com/CharmingDays/lol-assist/releases/latest/download/latest.json`
 
-Settings has **Check for updates**. If a newer signed release is found, the app can download and install it.
+When a newer signed release is found, the window shows an update notice with the new version, **Install update**, and **Later**. Later hides the notice for now and leaves an update chip in the title bar. While an update runs, the window shows checking, download progress when GitHub reports a size, installing, ready to restart, up to date, or a failed check or install. Settings shows the same status.
 
 The updater verifies every download against the public key in `src-tauri/tauri.conf.json`. Signature checks cannot be turned off.
 
