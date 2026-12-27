@@ -51,7 +51,7 @@ The local player's last finished game and recent-game trends are not dropped for
 Reusable queries live in `src-tauri/src/compare.rs`:
 
 - last finished game for the local player
-- recent games, up to the Last 10 / 20 / 50 windows
+- recent games, up to the Last 10 / 20 windows
 - Challenger games for the same champion and role, after patch filtering
 - same-rank games for the configured `rank_tier`, after patch filtering
 

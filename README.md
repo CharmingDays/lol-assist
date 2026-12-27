@@ -5,10 +5,10 @@ Personal League of Legends post-game coaching desktop app for Kowaii. Feedback i
 The window has three screens:
 
 - **Last game** — review of the match that just ended, including a Summoner's Rift map of your kills and deaths
-- **Trends** — recent games, with Last 10 / Last 20 / Last 50
+- **Trends** — recent games, with Last 10 / Last 20
 - **Versus Challenger** — your champion sample beside stored Challenger games
 
-The window opens on the home page immediately. The League client identifies the signed-in summoner, profile, and region. The last 50 finished games come from the Riot Games API, and matches already stored in MongoDB are reused. If the client is not running, the window says so. It does not present example games as your match history. `crates/lol-api` is the shared LCU and Riot Games API layer, including the local rank-data crawler.
+The window opens on the home page immediately. The League client identifies the signed-in summoner, profile, and region. The last 20 finished games come from the Riot Games API, and matches already stored in MongoDB are reused. If the client is not running, the window says so. It does not present example games as your match history. `crates/lol-api` is the shared LCU and Riot Games API layer, including the local rank-data crawler.
 
 ## Requirements
 
@@ -111,7 +111,7 @@ The home page opens immediately, with placeholders while match data is still loa
 
 1. **League client (LCU)** on this PC supplies the signed-in player: Riot ID, PUUID, region, gameflow phase, and client assets such as champion and item icons.
 2. **MongoDB** database `lol_coaching` supplies previously stored match details and timelines for that player, plus Challenger comparison data. `local-rank-data` can also store same-rank matches in that database.
-3. **Riot Games API** Match-V5 supplies the last 50 match ids and any match details or timelines that are not already in the database.
+3. **Riot Games API** Match-V5 supplies the last 20 match ids and any match details or timelines that are not already in the database.
 4. If the League client is not running, or you are not signed in, the screens say that plainly. They do not fall back to example games labeled as real.
 
 Feedback is shown after a game ends. While a game is in progress, the Last game screen stays on the previous finished match.
@@ -127,14 +127,14 @@ LCU endpoints used:
 - `GET /lol-gameflow/v1/gameflow-phase`
 - champion, item, and splash assets from `/lol-game-data/assets/v1/`
 
-Riot endpoints used for the local player's last 50 games:
+Riot endpoints used for the local player's last 20 games:
 
 - `GET /riot/account/v1/accounts/by-riot-id/{gameName}/{tagLine}`
 - `GET /lol/match/v5/matches/by-puuid/{puuid}/ids`
 - `GET /lol/match/v5/matches/{matchId}`
 - `GET /lol/match/v5/matches/{matchId}/timeline`
 
-Fetched matches are stored in `local_player_matches` and timelines in `player_timelines`. `player_matches` stays the Challenger collector's link collection and is not overwritten with full match documents. Each match and timeline is saved as soon as it is downloaded, and `player_history_meta` records progress after every stored game. If the app closes mid-fetch, the next launch reuses matches already in MongoDB and downloads only the missing ones. The newest stored match id is kept so later launches collect only newer match ids from Riot and combine those with the stored games to form the current set of 50.
+Fetched matches are stored in `local_player_matches` and timelines in `player_timelines`. `player_matches` stays the Challenger collector's link collection and is not overwritten with full match documents. Each match and timeline is saved as soon as it is downloaded, and `player_history_meta` records progress after every stored game. If the app closes mid-fetch, the next launch reuses matches already in MongoDB and downloads only the missing ones. The newest stored match id is kept so later launches collect only newer match ids from Riot and combine those with the stored games to form the current set of 20. Older stored matches stay in MongoDB.
 
 The client uses a local HTTPS port and a self-signed certificate. Requests go only to `127.0.0.1`.
 

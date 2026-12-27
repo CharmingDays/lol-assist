@@ -21,7 +21,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-pub const PLAYER_MATCH_LIMIT: u32 = 50;
+pub const PLAYER_MATCH_LIMIT: u32 = 20;
 
 /// Challenger collector link collections. Full local-player matches must not
 /// be written here, or `{ puuid, match_id }` rows can be overwritten or mixed.
@@ -136,7 +136,7 @@ pub fn ids_newer_than(latest_ids: &[String], last_known: Option<&str>) -> Vec<St
     }
 }
 
-/// Build the current 50-game window from newly seen ids plus stored ids.
+/// Build the current 20-game window from newly seen ids plus stored ids.
 pub fn merge_match_window(
     newer_ids: &[String],
     stored_ids: &[String],
@@ -745,18 +745,19 @@ mod tests {
     }
 
     #[test]
-    fn newer_matches_plus_stored_matches_form_the_fifty_game_window() {
-        let newer = vec!["NA1_52".into(), "NA1_51".into()];
-        let stored = (1..=50)
+    fn newer_matches_plus_stored_matches_form_the_twenty_game_window() {
+        let newer = vec!["NA1_22".into(), "NA1_21".into()];
+        let stored = (1..=20)
             .rev()
             .map(|n| format!("NA1_{n}"))
             .collect::<Vec<_>>();
-        let window = merge_match_window(&newer, &stored, 50);
-        assert_eq!(window.len(), 50);
-        assert_eq!(window[0], "NA1_52");
-        assert_eq!(window[1], "NA1_51");
-        assert_eq!(window[2], "NA1_50");
-        assert_eq!(window[49], "NA1_3");
+        let window = merge_match_window(&newer, &stored, PLAYER_MATCH_LIMIT as usize);
+        assert_eq!(PLAYER_MATCH_LIMIT, 20);
+        assert_eq!(window.len(), 20);
+        assert_eq!(window[0], "NA1_22");
+        assert_eq!(window[1], "NA1_21");
+        assert_eq!(window[2], "NA1_20");
+        assert_eq!(window[19], "NA1_3");
         assert!(!window.iter().any(|id| id == "NA1_1" || id == "NA1_2"));
     }
 

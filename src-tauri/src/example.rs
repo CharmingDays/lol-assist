@@ -105,7 +105,7 @@ pub fn last_game() -> LastGameReview {
 
 pub fn trends(range: u32) -> TrendsView {
     let games = recent_games();
-    let take = range.clamp(10, 50) as usize;
+    let take = range.clamp(10, 20) as usize;
     let visible: Vec<RecentGame> = games.into_iter().take(take.min(8)).collect();
     let (wins, losses, title, subtitle, cards, changes) = match range {
         10 => (
@@ -120,19 +120,6 @@ pub fn trends(range: u32) -> TrendsView {
                 trend_card("Gold per minute", "409", "up 13 in your last 10", "good", &[390.0, 388.0, 396.0, 401.0, 405.0, 398.0, 412.0, 418.0, 409.0, 425.0], 438.0, "Challenger mid 438"),
             ],
             last10_changes(),
-        ),
-        50 => (
-            27,
-            23,
-            "Your last 50 games",
-            "27 wins, 23 losses. Mid lane, Ranked Solo/Duo.",
-            vec![
-                trend_card("CS per minute", "7.0", "up 0.2 in your last 10", "good", &series_cs_50(), 8.3, "Challenger mid 8.3"),
-                trend_card("Deaths per game", "5.4", "down 0.4 in your last 10", "good", &series_deaths_50(), 4.4, "Challenger mid 4.4"),
-                trend_card("Vision score per minute", "0.76", "down 0.04 in your last 10", "bad", &series_vision_50(), 0.92, "Challenger mid 0.92"),
-                trend_card("Gold per minute", "388", "up 8 in your last 10", "good", &series_gold_50(), 438.0, "Challenger mid 438"),
-            ],
-            last50_changes(),
         ),
         _ => (
             11,
@@ -152,7 +139,7 @@ pub fn trends(range: u32) -> TrendsView {
     TrendsView {
         title: title.into(),
         subtitle: subtitle.into(),
-        range: if range == 10 || range == 50 { range } else { 20 },
+        range: if range == 10 { range } else { 20 },
         cards,
         games: visible,
         changes,
@@ -297,26 +284,6 @@ fn last10_changes() -> Vec<ChangeNote> {
     ]
 }
 
-fn last50_changes() -> Vec<ChangeNote> {
-    vec![
-        ChangeNote {
-            tone: "fix".into(),
-            title: "Vision never recovered".into(),
-            body: "The last 10 games are still below the 50-game vision average.".into(),
-        },
-        ChangeNote {
-            tone: "keep".into(),
-            title: "The recent block is cleaner".into(),
-            body: "Deaths and CS in the latest 10 games are better than the 50-game baseline.".into(),
-        },
-        ChangeNote {
-            tone: "next".into(),
-            title: "Ahri remains the best sample".into(),
-            body: "Use the Versus Challenger screen on Ahri mid to see the remaining farm and ward gaps.".into(),
-        },
-    ]
-}
-
 fn trend_card(label: &str, value: &str, delta: &str, tone: &str, series: &[f64], challenger_mid: f64, challenger_label: &str) -> TrendCard {
     TrendCard {
         label: label.into(),
@@ -369,15 +336,6 @@ fn marker(kind: &str, time: &str, minute: f64, x: f64, y: f64) -> MapMarker {
     }
 }
 
-fn series_cs_50() -> Vec<f64> {
-    (0..20).map(|i| 6.6 + (i as f64) * 0.03).collect()
-}
-fn series_deaths_50() -> Vec<f64> {
-    vec![6.0, 5.0, 7.0, 6.0, 5.0, 6.0, 4.0, 7.0, 5.0, 6.0, 5.0, 4.0, 6.0, 5.0, 4.0, 6.0, 5.0, 4.0, 5.0, 3.0]
-}
-fn series_vision_50() -> Vec<f64> {
-    (0..20).map(|i| 0.82 - (i as f64) * 0.006).collect()
-}
 fn example_stat(label: &str, value: &str, detail: &str, comparison: &str, tone: &str) -> StatCard {
     StatCard {
         label: label.into(),
@@ -391,10 +349,6 @@ fn example_stat(label: &str, value: &str, detail: &str, comparison: &str, tone: 
             missing_note: None,
         },
     }
-}
-
-fn series_gold_50() -> Vec<f64> {
-    (0..20).map(|i| 370.0 + (i as f64) * 1.8).collect()
 }
 
 #[cfg(test)]
