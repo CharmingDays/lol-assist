@@ -49,14 +49,14 @@ Useful methods:
 
 ## Local rank data
 
-`local-rank-data` crawls comparison matches for players in the signed-in player's ranked solo queue rank.
+`local-rank-data` crawls comparison matches for players in the signed-in player's ranked solo queue rank. It collects at least 50 unique matches. Matches already stored in MongoDB are reused. If fewer than 50 can be collected, the report includes the shortfall and does not treat the smaller set as enough.
 
 ```bash
 cargo run --manifest-path crates/lol-api/Cargo.toml --bin local-rank-data -- watch
-cargo run --manifest-path crates/lol-api/Cargo.toml --bin local-rank-data -- run --players 8 --matches 3
+cargo run --manifest-path crates/lol-api/Cargo.toml --bin local-rank-data -- run --min-matches 50
 ```
 
-The watch loop polls the League client. When a new account signs in, the PUUID changes and the crawl runs. Rank comes from Riot league entries for that PUUID, with LCU ranked stats as a fallback. Same-rank players are loaded through `RiotApi`. Matches already stored in MongoDB are reused.
+The watch loop polls the League client. When a new account signs in, the PUUID changes and the crawl runs. Rank comes from Riot league entries for that PUUID, with LCU ranked stats as a fallback. Same-rank players are loaded through `RiotApi`.
 
 Stored in database `lol_coaching` only:
 

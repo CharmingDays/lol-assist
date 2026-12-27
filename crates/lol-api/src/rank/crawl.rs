@@ -13,6 +13,7 @@ use tokio::time::sleep;
 
 const SOLO_QUEUE: &str = "RANKED_SOLO_5x5";
 const SOLO_QUEUE_ID: u32 = 420;
+pub const MIN_COMPARISON_MATCHES: usize = 50;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +45,7 @@ impl LocalRank {
 pub struct RankCrawlConfig {
     pub max_players: usize,
     pub matches_per_player: usize,
+    pub min_matches: usize,
     pub include_timelines: bool,
     pub queue: String,
 }
@@ -51,8 +53,9 @@ pub struct RankCrawlConfig {
 impl Default for RankCrawlConfig {
     fn default() -> Self {
         Self {
-            max_players: 8,
-            matches_per_player: 3,
+            max_players: 30,
+            matches_per_player: 10,
+            min_matches: MIN_COMPARISON_MATCHES,
             include_timelines: true,
             queue: SOLO_QUEUE.into(),
         }
@@ -68,6 +71,10 @@ pub struct RankCrawlReport {
     pub players_considered: usize,
     pub matches_fetched: usize,
     pub matches_reused: usize,
+    pub matches_collected: usize,
+    pub target_matches: usize,
+    pub shortfall: usize,
+    pub enough: bool,
     pub timelines_fetched: usize,
     pub timelines_reused: usize,
     pub current_patch: Option<String>,
@@ -180,13 +187,20 @@ pub async fn crawl_for_player(
 
     let peers = same_rank_players(riot, &rank, puuid, config.max_players).await?;
     let current_patch = fetch_current_patch().await;
+    let target = config.min_matches.max(1);
     let mut matches_fetched = 0;
     let mut matches_reused = 0;
     let mut timelines_fetched = 0;
     let mut timelines_reused = 0;
     let mut match_patches = HashSet::new();
+    let mut collected_ids = HashSet::new();
+    let mut players_considered = 0;
 
     for peer in &peers {
+        if collected_ids.len() >= target {
+            break;
+        }
+        players_considered += 1;
         store
             .save_player(
                 &peer.puuid,
@@ -210,10 +224,18 @@ pub async fn crawl_for_player(
         };
         let match_ids = riot.match_ids(&peer.puuid, &query).await?;
         for match_id in match_ids {
+            if collected_ids.len() >= target {
+                break;
+            }
+            if !collected_ids.insert(match_id.clone()) {
+                continue;
+            }
             let stored_match = store.match_doc(&match_id).await?;
             let match_doc = if let Some(existing) = stored_match {
                 matches_reused += 1;
-                existing
+                let annotated = annotate_match(existing, &rank, current_patch.as_deref());
+                store.save_match(&match_id, annotated.clone()).await?;
+                annotated
             } else {
                 let fetched = riot.match_by_id(&match_id).await?;
                 let annotated = annotate_match(fetched, &rank, current_patch.as_deref());
@@ -248,15 +270,21 @@ pub async fn crawl_for_player(
         }
     }
 
+    let matches_collected = collected_ids.len();
+    let shortfall = target.saturating_sub(matches_collected);
     let mut patches: Vec<String> = match_patches.into_iter().collect();
     patches.sort();
     let report = RankCrawlReport {
         puuid: puuid.to_string(),
         riot_id: riot_id.to_string(),
         rank: rank.clone(),
-        players_considered: peers.len(),
+        players_considered,
         matches_fetched,
         matches_reused,
+        matches_collected,
+        target_matches: target,
+        shortfall,
+        enough: shortfall == 0,
         timelines_fetched,
         timelines_reused,
         current_patch: current_patch.clone(),
@@ -278,6 +306,10 @@ pub async fn crawl_for_player(
             "playersConsidered": report.players_considered,
             "matchesFetched": report.matches_fetched,
             "matchesReused": report.matches_reused,
+            "matchesCollected": report.matches_collected,
+            "targetMatches": report.target_matches,
+            "shortfall": report.shortfall,
+            "enough": report.enough,
             "currentPatch": report.current_patch,
             "finishedAt": chrono::Utc::now().to_rfc3339(),
         }))
@@ -299,8 +331,20 @@ async fn same_rank_players(
         } else {
             rank.division.as_str()
         };
-        riot.league_entries(&rank.queue, &rank.tier, division, 1)
-            .await?
+        let mut paged = Vec::new();
+        for page in 1..=5 {
+            let batch = riot
+                .league_entries(&rank.queue, &rank.tier, division, page)
+                .await?;
+            if batch.is_empty() {
+                break;
+            }
+            paged.extend(batch);
+            if paged.len() >= max_players.saturating_add(1) {
+                break;
+            }
+        }
+        paged
     };
     entries.retain(|entry| {
         if entry.puuid.is_empty() || entry.puuid == local_puuid {
@@ -405,11 +449,12 @@ pub async fn watch_local_rank_logins(
                             println!(
                                 "{}",
                                 serde_json::to_string_pretty(&json!({
-                                    "ok": true,
+                                    "ok": report.enough,
                                     "event": "login_crawl",
+                                    "shortfall": report.shortfall,
                                     "data": report,
                                 }))
-                                .unwrap_or_else(|_| "{\"ok\":true}".into())
+                                .unwrap_or_else(|_| "{\"ok\":false}".into())
                             );
                             last_puuid = Some(puuid);
                         }

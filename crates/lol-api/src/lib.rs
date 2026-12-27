@@ -15,7 +15,10 @@ mod secret;
 pub use availability::{Availability, Unavailable};
 pub use error::{ApiError, Result};
 pub use lcu::{LcuClient, LcuCredentials, LocalPlayerSnapshot};
-pub use rank::{run_local_rank_crawl, watch_local_rank_logins, RankCrawlConfig, RankCrawlReport};
+pub use rank::{
+    run_local_rank_crawl, watch_local_rank_logins, RankCrawlConfig, RankCrawlReport,
+    MIN_COMPARISON_MATCHES,
+};
 pub use riot::{ChallengerDataset, ChallengerFetch, PlayerLookup, RiotApi, RiotClient};
 pub use secret::Secret;
 

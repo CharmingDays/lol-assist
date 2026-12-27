@@ -74,7 +74,7 @@ cargo run --manifest-path crates/lol-api/Cargo.toml --bin riot-api -- player-mat
 
 ### Local rank data
 
-`local-rank-data` identifies the signed-in player from the League client, determines that player's ranked solo queue rank, and crawls matches from other players in the same rank through the Riot API wrapper. A watch loop reruns the crawl when a new account signs in. Results go to MongoDB database `lol_coaching` in `rank_matches`, `rank_timelines`, `rank_players`, `rank_runs`, and `rank_meta`. Each match stores its own `gameVersion` and `patch`, and `rank_meta` records the current patch.
+`local-rank-data` identifies the signed-in player from the League client, determines that player's ranked solo queue rank, and crawls at least 50 matches from other players in the same rank through the Riot API wrapper. Stored matches are reused. If fewer than 50 can be collected, the script reports the shortfall. A watch loop reruns the crawl when a new account signs in. Results go to MongoDB database `lol_coaching` in `rank_matches`, `rank_timelines`, `rank_players`, `rank_runs`, and `rank_meta`. Each match stores its own `gameVersion` and `patch`, and `rank_meta` records the current patch.
 
 Used Riot endpoints:
 
