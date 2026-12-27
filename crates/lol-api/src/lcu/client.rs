@@ -141,6 +141,52 @@ impl LcuClient {
         self.get(&path).await
     }
 
+    /// The League client returns 20 games per match-history page by default.
+    /// Walk the index window until `limit` games are collected.
+    async fn recent_match_history(&self, puuid: &str, limit: u32) -> Result<MatchHistory> {
+        const PAGE: u32 = 20;
+        let mut combined = MatchHistory::default();
+        let mut seen = std::collections::HashSet::new();
+        let mut begin = 0u32;
+        while (combined.games.games.len() as u32) < limit {
+            let remaining = limit - combined.games.games.len() as u32;
+            let page_len = remaining.min(PAGE);
+            let end = begin + page_len;
+            let history = if puuid.is_empty() {
+                self.match_history(begin, end).await?
+            } else {
+                match self.match_history_for_puuid(puuid, begin, end).await {
+                    Ok(history) => history,
+                    Err(_) => self.match_history(begin, end).await?,
+                }
+            };
+            if combined.platform_id.is_empty() {
+                combined.platform_id = history.platform_id.clone();
+                combined.account_id = history.account_id;
+            }
+            if history.games.games.is_empty() {
+                break;
+            }
+            let mut added = 0u32;
+            for game in history.games.games {
+                if game.game_id == 0 || !seen.insert(game.game_id) {
+                    continue;
+                }
+                combined.games.games.push(game);
+                added += 1;
+                if added >= page_len || combined.games.games.len() as u32 >= limit {
+                    break;
+                }
+            }
+            combined.games.game_count = combined.games.games.len() as i64;
+            if added == 0 || added < page_len {
+                break;
+            }
+            begin += page_len;
+        }
+        Ok(combined)
+    }
+
     pub async fn game(&self, game_id: u64) -> Result<LcuGame> {
         self.get(&format!("/lol-match-history/v1/games/{game_id}"))
             .await
@@ -188,15 +234,9 @@ impl LcuClient {
         include_details: bool,
     ) -> Result<LocalPlayerSnapshot> {
         let mut identity = self.local_identity().await?;
-        let end = match_count.max(1);
-        let history = if identity.puuid.is_empty() {
-            self.match_history(0, end).await?
-        } else {
-            match self.match_history_for_puuid(&identity.puuid, 0, end).await {
-                Ok(history) => history,
-                Err(_) => self.match_history(0, end).await?,
-            }
-        };
+        let history = self
+            .recent_match_history(&identity.puuid, match_count.max(1))
+            .await?;
         if identity.platform_id.is_empty() {
             identity.platform_id = history.platform_id.clone();
         }
