@@ -36,42 +36,13 @@ pub fn last_game() -> LastGameReview {
         ended_ago: "ended 4 minutes ago".into(),
         kda: "8 / 3 / 11".into(),
         items: vec![6655, 3020, 4645, 3157, 3089, 3135],
+        comparison_note: None,
         stats: vec![
-            StatCard {
-                label: "KDA ratio".into(),
-                value: "6.3".into(),
-                detail: "8 / 3 / 11".into(),
-                comparison: "3.1 above your average".into(),
-                tone: "good".into(),
-            },
-            StatCard {
-                label: "CS".into(),
-                value: "241".into(),
-                detail: "7.6 per min".into(),
-                comparison: "0.4 per min above average".into(),
-                tone: "good".into(),
-            },
-            StatCard {
-                label: "Gold".into(),
-                value: "13,470".into(),
-                detail: "425 per min".into(),
-                comparison: "29 per min above average".into(),
-                tone: "good".into(),
-            },
-            StatCard {
-                label: "Vision score".into(),
-                value: "19".into(),
-                detail: "0.60 per min".into(),
-                comparison: "0.13 per min below average".into(),
-                tone: "bad".into(),
-            },
-            StatCard {
-                label: "Kill participation".into(),
-                value: "61%".into(),
-                detail: "19 of 31 kills".into(),
-                comparison: "4 points above average".into(),
-                tone: "good".into(),
-            },
+            example_stat("KDA ratio", "6.3", "8 / 3 / 11", "3.1 above your average", "good"),
+            example_stat("CS", "241", "7.6 per min", "0.4 per min above average", "good"),
+            example_stat("Gold", "13,470", "425 per min", "29 per min above average", "good"),
+            example_stat("Vision score", "19", "0.60 per min", "0.13 per min below average", "bad"),
+            example_stat("Kill participation", "61%", "19 of 31 kills", "4 points above average", "good"),
         ],
         summary_title: "You won lane, then two river deaths nearly handed it back".into(),
         summary_body: "You led Syndra by 1,240 gold at 15 minutes. Two of your three deaths came between 20 and 24 minutes and cut that lead to 520. The teamfight win at 28:30 put the game away.".into(),
@@ -394,6 +365,21 @@ fn series_deaths_50() -> Vec<f64> {
 fn series_vision_50() -> Vec<f64> {
     (0..20).map(|i| 0.82 - (i as f64) * 0.006).collect()
 }
+fn example_stat(label: &str, value: &str, detail: &str, comparison: &str, tone: &str) -> StatCard {
+    StatCard {
+        label: label.into(),
+        value: value.into(),
+        detail: detail.into(),
+        comparison: comparison.into(),
+        tone: tone.into(),
+        graph: StatGraph {
+            max: 1.0,
+            bars: Vec::new(),
+            missing_note: None,
+        },
+    }
+}
+
 fn series_gold_50() -> Vec<f64> {
     (0..20).map(|i| 370.0 + (i as f64) * 1.8).collect()
 }

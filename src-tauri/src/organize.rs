@@ -48,6 +48,89 @@ pub struct DedupResult {
     pub missing_id: usize,
 }
 
+const STORED_WRAPPERS: &[&str] = &[
+    "data",
+    "match",
+    "payload",
+    "document",
+    "matchDetail",
+    "matchDetails",
+    "game",
+    "timeline",
+    "body",
+];
+
+pub fn parse_json_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) => serde_json::from_str(text).unwrap_or_else(|_| value.clone()),
+        other => other.clone(),
+    }
+}
+
+fn raw_info(doc: &Value) -> Value {
+    match doc.get("info") {
+        Some(info) => parse_json_value(info),
+        None => doc.clone(),
+    }
+}
+
+fn looks_like_raw_match(doc: &Value) -> bool {
+    raw_info(doc)
+        .get("participants")
+        .and_then(|value| value.as_array())
+        .map(|rows| !rows.is_empty())
+        .unwrap_or(false)
+}
+
+fn looks_like_raw_timeline(doc: &Value) -> bool {
+    raw_info(doc)
+        .get("frames")
+        .and_then(|value| value.as_array())
+        .map(|rows| !rows.is_empty())
+        .unwrap_or(false)
+}
+
+fn looks_like_payload(doc: &Value) -> bool {
+    looks_like_raw_match(doc)
+        || looks_like_raw_timeline(doc)
+        || doc.get("info").is_some()
+        || doc.get("metadata").is_some()
+}
+
+/// Stored Challenger documents are usually Match-V5 payloads. Some collectors
+/// nest that payload under `data`, `match`, or a JSON string. Unwrap those
+/// shapes so Last game comparisons can still read the stored games.
+pub fn unwrap_stored_doc(doc: &Value) -> Value {
+    let mut current = parse_json_value(doc);
+    if current.get("info").is_some_and(Value::is_string) {
+        let parsed = parse_json_value(current.get("info").unwrap());
+        if let Some(object) = current.as_object_mut() {
+            object.insert("info".into(), parsed);
+        }
+    }
+    for _ in 0..4 {
+        if looks_like_raw_match(&current) || looks_like_raw_timeline(&current) {
+            return current;
+        }
+        let mut next = None;
+        for key in STORED_WRAPPERS {
+            let Some(inner) = current.get(*key) else {
+                continue;
+            };
+            let parsed = parse_json_value(inner);
+            if looks_like_payload(&parsed) {
+                next = Some(parsed);
+                break;
+            }
+        }
+        match next {
+            Some(value) => current = value,
+            None => break,
+        }
+    }
+    current
+}
+
 pub fn classify_doc(doc: &Value) -> DocKind {
     // Combined collector documents can hold both a nested match and a nested
     // timeline. Prefer the match so the game is not dropped as a timeline.
@@ -67,71 +150,106 @@ pub fn classify_doc(doc: &Value) -> DocKind {
 }
 
 pub fn looks_like_match(doc: &Value) -> bool {
-    has_participants(match_payload(doc))
+    looks_like_raw_match(&match_payload(doc))
 }
 
 pub fn looks_like_timeline(doc: &Value) -> bool {
-    has_frames(timeline_payload(doc))
+    looks_like_raw_timeline(&timeline_payload(doc))
 }
 
-/// Riot Match-V5 payload, including documents that store it under `match`.
-pub fn match_payload(doc: &Value) -> &Value {
-    if has_participants(doc) {
-        return doc;
-    }
-    for key in ["match", "matchDetails", "match_details", "game"] {
-        if let Some(inner) = doc.get(key) {
-            if has_participants(inner) {
-                return inner;
-            }
+fn parsed_doc(doc: &Value) -> Value {
+    let mut current = parse_json_value(doc);
+    if current.get("info").is_some_and(Value::is_string) {
+        let parsed = parse_json_value(current.get("info").unwrap());
+        if let Some(object) = current.as_object_mut() {
+            object.insert("info".into(), parsed);
         }
     }
-    doc
+    current
+}
+
+fn payload_from_keys(doc: &Value, keys: &[&str], pred: fn(&Value) -> bool) -> Option<Value> {
+    for key in keys {
+        let Some(inner) = doc.get(*key) else {
+            continue;
+        };
+        let parsed = parsed_doc(inner);
+        if pred(&parsed) {
+            return Some(parsed);
+        }
+        let unwrapped = unwrap_stored_doc(&parsed);
+        if pred(&unwrapped) {
+            return Some(unwrapped);
+        }
+    }
+    None
+}
+
+/// Riot Match-V5 payload, including collector wrappers such as `match` or `data`.
+pub fn match_payload(doc: &Value) -> Value {
+    let parsed = parsed_doc(doc);
+    if looks_like_raw_match(&parsed) {
+        return parsed;
+    }
+    if let Some(payload) = payload_from_keys(
+        &parsed,
+        &[
+            "match",
+            "data",
+            "payload",
+            "document",
+            "matchDetail",
+            "matchDetails",
+            "match_details",
+            "game",
+            "body",
+        ],
+        looks_like_raw_match,
+    ) {
+        return payload;
+    }
+    let unwrapped = unwrap_stored_doc(&parsed);
+    if looks_like_raw_match(&unwrapped) {
+        unwrapped
+    } else {
+        parsed
+    }
 }
 
 /// Riot timeline payload, including documents that store it under `timeline`.
-pub fn timeline_payload(doc: &Value) -> &Value {
-    if has_frames(doc) {
-        return doc;
+pub fn timeline_payload(doc: &Value) -> Value {
+    let parsed = parsed_doc(doc);
+    if looks_like_raw_timeline(&parsed) {
+        return parsed;
     }
-    for key in ["timeline", "matchTimeline", "match_timeline"] {
-        if let Some(inner) = doc.get(key) {
-            if has_frames(inner) {
-                return inner;
-            }
-        }
+    if let Some(payload) = payload_from_keys(
+        &parsed,
+        &["timeline", "matchTimeline", "match_timeline"],
+        looks_like_raw_timeline,
+    ) {
+        return payload;
     }
-    if let Some(inner) = doc.get("match") {
-        if has_frames(inner) {
+    if let Some(inner) = parsed.get("match") {
+        let inner = parsed_doc(inner);
+        if looks_like_raw_timeline(&inner) && !looks_like_raw_match(&inner) {
             return inner;
         }
     }
-    doc
+    let unwrapped = unwrap_stored_doc(&parsed);
+    if looks_like_raw_timeline(&unwrapped) {
+        unwrapped
+    } else {
+        parsed
+    }
 }
 
 pub fn nested_timeline(doc: &Value) -> Option<Value> {
     let payload = timeline_payload(doc);
-    if has_frames(payload) {
-        Some(payload.clone())
+    if looks_like_raw_timeline(&payload) {
+        Some(payload)
     } else {
         None
     }
-}
-
-fn has_participants(doc: &Value) -> bool {
-    let info = doc.get("info").unwrap_or(doc);
-    info.get("participants")
-        .and_then(|value| value.as_array())
-        .map(|rows| !rows.is_empty())
-        .unwrap_or(false)
-}
-
-fn has_frames(doc: &Value) -> bool {
-    let info = doc.get("info").unwrap_or(doc);
-    info.get("frames")
-        .and_then(|value| value.as_array())
-        .map(|rows| !rows.is_empty())
-        .unwrap_or(false)
 }
 
 pub fn looks_like_link(doc: &Value) -> bool {
@@ -146,8 +264,8 @@ pub fn looks_like_player(doc: &Value) -> bool {
 }
 
 pub fn match_id(doc: &Value) -> Option<String> {
-    match_id_from(match_payload(doc))
-        .or_else(|| match_id_from(timeline_payload(doc)))
+    match_id_from(&match_payload(doc))
+        .or_else(|| match_id_from(&timeline_payload(doc)))
         .or_else(|| match_id_from(doc))
 }
 
@@ -173,19 +291,22 @@ fn match_id_from(doc: &Value) -> Option<String> {
 }
 
 pub fn game_version(doc: &Value) -> Option<String> {
-    game_version_from(doc)
-        .or_else(|| game_version_from(match_payload(doc)))
+    game_version_from(&match_payload(doc))
+        .or_else(|| game_version_from(&timeline_payload(doc)))
+        .or_else(|| game_version_from(doc))
         .or_else(|| json_str(doc, &["gameVersion", "game_version", "patch"]))
 }
 
 fn game_version_from(doc: &Value) -> Option<String> {
-    let info = doc.get("info").unwrap_or(doc);
-    json_str(info, &["gameVersion"])
+    let info = raw_info(doc);
+    json_str(&info, &["gameVersion"])
         .or_else(|| json_str(doc, &["gameVersion", "game_version", "patch"]))
 }
 
 pub fn patch_of(doc: &Value) -> Option<String> {
-    json_str(doc, &["patch"])
+    let unwrapped = unwrap_stored_doc(doc);
+    json_str(&unwrapped, &["patch"])
+        .or_else(|| json_str(doc, &["patch"]))
         .and_then(|value| parse_patch(&value).or(Some(value)))
         .or_else(|| game_version(doc).and_then(|version| parse_patch(&version)))
 }
@@ -280,7 +401,7 @@ pub fn completeness(doc: &Value) -> i32 {
     if looks_like_match(doc) {
         score += 4;
     }
-    if looks_like_timeline(doc) {
+    if looks_like_timeline(doc) || nested_timeline(doc).is_some() {
         score += 4;
     }
     if game_version(doc).is_some() {
@@ -289,8 +410,8 @@ pub fn completeness(doc: &Value) -> i32 {
     if patch_of(doc).is_some() {
         score += 1;
     }
-    let info = doc.get("info").unwrap_or(doc);
-    if json_i64(info, &["gameEndTimestamp", "gameCreation"]).unwrap_or(0) > 0 {
+    let info = raw_info(&match_payload(doc));
+    if json_i64(&info, &["gameEndTimestamp", "gameCreation"]).unwrap_or(0) > 0 {
         score += 1;
     }
     score
@@ -361,10 +482,10 @@ pub fn participant_riot_id(participant: &Value) -> String {
 
 pub fn participants(doc: &Value) -> Vec<Value> {
     let payload = match_payload(doc);
-    let info = payload.get("info").unwrap_or(payload);
+    let info = raw_info(&payload);
     if let Some(rows) = info.get("participants").and_then(|value| value.as_array()) {
         if rows.iter().any(|row| row.get("stats").is_some()) {
-            return merge_lcu_identities(payload, rows);
+            return merge_lcu_identities(&payload, rows);
         }
         return rows.clone();
     }
@@ -610,5 +731,43 @@ mod tests {
         assert_eq!(classify_doc(&doc), DocKind::Timeline);
         assert_eq!(match_id(&doc).as_deref(), Some("NA1_KAISA"));
         assert!(!looks_like_match(&doc));
+    }
+
+    #[test]
+    fn nested_challenger_documents_are_classified_as_matches() {
+        let nested = json!({
+            "matchId": "NA1_NEST",
+            "data": {
+                "metadata": { "matchId": "NA1_NEST" },
+                "info": {
+                    "gameVersion": "15.24.1.1",
+                    "participants": [
+                        { "puuid": "c1", "championName": "Kaisa", "teamPosition": "BOTTOM" }
+                    ]
+                }
+            }
+        });
+        assert_eq!(classify_doc(&nested), DocKind::Match);
+        assert_eq!(match_id(&nested).as_deref(), Some("NA1_NEST"));
+        assert_eq!(participants(&nested).len(), 1);
+        assert_eq!(
+            participants(&nested)[0]
+                .get("championName")
+                .and_then(|value| value.as_str()),
+            Some("Kaisa")
+        );
+    }
+
+    #[test]
+    fn wrapped_match_payload_and_string_info_are_readable() {
+        let wrapped = json!({
+            "match": {
+                "metadata": { "matchId": "NA1_WRAP" },
+                "info": "{\"gameDuration\":1800,\"participants\":[{\"puuid\":\"c1\",\"championName\":\"Tristana\",\"teamPosition\":\"BOTTOM\"}]}"
+            }
+        });
+        assert_eq!(classify_doc(&wrapped), DocKind::Match);
+        assert_eq!(match_id(&wrapped).as_deref(), Some("NA1_WRAP"));
+        assert_eq!(participants(&wrapped).len(), 1);
     }
 }
