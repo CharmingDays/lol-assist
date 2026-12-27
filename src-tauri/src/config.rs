@@ -9,6 +9,8 @@ pub struct AppConfig {
     pub riot_id: String,
     pub region: String,
     pub puuid: Option<String>,
+    pub rank_tier: Option<String>,
+    pub current_patch: Option<String>,
     pub mongodb_uri: Option<String>,
     pub mongodb_database: String,
     pub matches_collection: String,
@@ -36,6 +38,8 @@ struct PlayerSection {
     riot_id: Option<String>,
     region: Option<String>,
     puuid: Option<String>,
+    rank_tier: Option<String>,
+    current_patch: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -54,6 +58,8 @@ impl Default for AppConfig {
             riot_id: "Kowaii#NA1".into(),
             region: "North America".into(),
             puuid: None,
+            rank_tier: None,
+            current_patch: None,
             mongodb_uri: None,
             mongodb_database: "lol_coaching".into(),
             matches_collection: "matches".into(),
@@ -136,6 +142,8 @@ fn apply_file(config: &mut AppConfig, file: FileConfig) {
             config.region = region;
         }
         config.puuid = nonempty(player.puuid);
+        config.rank_tier = nonempty(player.rank_tier);
+        config.current_patch = nonempty(player.current_patch);
     }
     if let Some(mongo) = file.mongodb {
         if let Some(uri) = nonempty(mongo.uri) {
@@ -188,6 +196,16 @@ fn apply_env(config: &mut AppConfig) {
             config.puuid = Some(puuid);
         }
     }
+    if let Ok(rank) = env::var("LOL_RANK_TIER") {
+        if !rank.trim().is_empty() {
+            config.rank_tier = Some(rank);
+        }
+    }
+    if let Ok(patch) = env::var("LOL_CURRENT_PATCH") {
+        if !patch.trim().is_empty() {
+            config.current_patch = Some(patch);
+        }
+    }
     if let Ok(token) = env::var("LOL_ASSIST_UPDATE_TOKEN") {
         if !token.trim().is_empty() {
             config.update_token = Some(token);
@@ -205,4 +223,3 @@ fn nonempty(value: Option<String>) -> Option<String> {
         }
     })
 }
-

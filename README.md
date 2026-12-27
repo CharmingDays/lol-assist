@@ -78,6 +78,8 @@ If your games are not in a player collection, the loader also searches the Chall
 
 A document should look like a Riot match or timeline payload, with `metadata.matchId` and `info.participants` / `info.frames`. Collection names can be changed in config.
 
+Stored matches are organized for comparison in `docs/match-data.md`. Unique `matchId` values, patch (`15.24` from `gameVersion`), tracked player-match links, and the `match_participants` comparison rows are what last-game, trends, Challenger, and same-rank samples read. Run `organize-matches` against `lol_coaching` to deduplicate and build those rows. The Discord database is not part of this app.
+
 If the URI is set but the database cannot be read, the window still opens on labeled example data and Settings explains the failure.
 
 ## Updates from GitHub Releases

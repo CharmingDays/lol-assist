@@ -6,6 +6,10 @@ riot_id = "Kowaii#NA1"
 region = "North America"
 # Optional. If set, matches are found by PUUID instead of Riot ID.
 # puuid = ""
+# Optional. Used for same-rank comparisons once peer matches are stored.
+# rank_tier = "GOLD"
+# Optional. Force the patch used to judge stored-match relevancy, for example "15.24".
+# current_patch = ""
 
 [mongodb]
 # Prefer MONGODB_URI in the environment so the password never sits in a file.

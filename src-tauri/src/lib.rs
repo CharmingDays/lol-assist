@@ -1,9 +1,13 @@
 mod coach;
-mod config;
+mod compare;
+pub mod config;
 mod example;
 mod format;
 mod models;
-mod mongo;
+pub mod mongo;
+mod organize;
+mod patch;
+pub mod store;
 
 use config::AppConfig;
 use models::{Dashboard, PlayerIdentity, TrendsView, VersusView};
@@ -27,7 +31,11 @@ async fn load_trends(range: u32, state: State<'_, AppState>) -> Result<TrendsVie
     if state.config.mongodb_configured() {
         if let Ok(loaded) = mongo::load(&state.config).await {
             if !loaded.player_games.is_empty() {
-                return Ok(coach::trends_view(&loaded.player_games, &loaded.challenger_games, range));
+                return Ok(coach::trends_view(
+                    &loaded.player_games,
+                    &loaded.challenger_games,
+                    range,
+                ));
             }
         }
     }
@@ -87,23 +95,28 @@ async fn build_dashboard(config: &AppConfig) -> Dashboard {
                 dashboard.status.source = "mixed".into();
                 dashboard.status.source_label = "Example player data".into();
                 dashboard.status.detail = format!(
-                    "Connected to MongoDB database {}. Challenger records loaded: {}. Your match history is not stored yet, so the three screens still use labeled example player games.",
+                    "Connected to MongoDB database {}. Challenger records loaded: {}. Your match history is not stored yet, so the three screens still use labeled example player games.{}",
                     config.mongodb_database,
-                    loaded.challenger_games.len()
+                    loaded.challenger_games.len(),
+                    comparison_note(&loaded)
                 );
             } else {
                 dashboard.status.source = "mongodb".into();
                 dashboard.status.source_label = "Stored match data".into();
                 dashboard.status.detail = format!(
-                    "Loaded {} of your games and {} Challenger participant records from {}.",
+                    "Loaded {} of your games and {} Challenger participant records from {}.{}",
                     loaded.player_games.len(),
                     loaded.challenger_games.len(),
-                    config.mongodb_database
+                    config.mongodb_database,
+                    comparison_note(&loaded)
                 );
-                if let Some(last) = coach::last_game_review(&loaded.player_games, &loaded.challenger_games) {
+                if let Some(last) =
+                    coach::last_game_review(&loaded.player_games, &loaded.challenger_games)
+                {
                     dashboard.last_game = last;
                 }
-                dashboard.trends = coach::trends_view(&loaded.player_games, &loaded.challenger_games, 20);
+                dashboard.trends =
+                    coach::trends_view(&loaded.player_games, &loaded.challenger_games, 20);
                 dashboard.versus = coach::versus_view(
                     &loaded.player_games,
                     &loaded.challenger_games,
@@ -124,6 +137,32 @@ async fn build_dashboard(config: &AppConfig) -> Dashboard {
         }
     }
     dashboard
+}
+
+fn comparison_note(loaded: &mongo::LoadedData) -> String {
+    let mut parts = Vec::new();
+    if let Some(patch) = &loaded.meta.current_patch {
+        parts.push(format!(" Current patch {patch}."));
+    }
+    if loaded.meta.organized {
+        parts.push(" Comparison rows come from organized participant games.".into());
+    }
+    if !loaded.same_rank_games.is_empty() {
+        parts.push(format!(
+            " Same-rank sample: {} games.",
+            loaded.same_rank_games.len()
+        ));
+    }
+    if loaded
+        .meta
+        .challenger_window
+        .as_ref()
+        .map(|window| window.stale)
+        .unwrap_or(false)
+    {
+        parts.push(" Challenger sample is older than the current patch.".into());
+    }
+    parts.concat()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
