@@ -90,16 +90,9 @@ Settings has **Check for updates**. If a newer signed release is found, the app 
 
 The updater verifies every download against the public key in `src-tauri/tauri.conf.json`. Signature checks cannot be turned off.
 
-### Private repository limitation
+### Public GitHub Releases
 
-`CharmingDays/lol-assist` is intended to be a private GitHub repository. A private repository **does** stop the installed app from downloading `latest.json` and the installer assets unless the request is authenticated.
-
-Unauthenticated requests to a private repo return 404. The app does not ship a GitHub token. If the repo stays private, either:
-
-- keep a separate **public** releases repository and point the updater there, or
-- set a read-only token on the machine that runs the app, using `LOL_ASSIST_UPDATE_TOKEN` or `updates.github_token` in local `config.toml`
-
-Even with a token, GitHub's `releases/latest/download/...` URLs often ignore `Authorization` on private repositories. A private release feed is therefore unreliable for an installed desktop app. A public release asset URL is the setup the updater expects.
+`CharmingDays/lol-assist` is a public repository. The installed app can download `latest.json` and the installer from GitHub Releases without credentials.
 
 Do not commit tokens or the signing private key.
 
@@ -145,7 +138,7 @@ On Windows the updater artifacts are the NSIS installer or MSI plus matching `.s
   "platforms": {
     "windows-x86_64": {
       "signature": "CONTENTS OF THE .sig FILE",
-      "url": "https://github.com/CharmingDays/lol-assist/releases/download/v0.1.1/LoL.Coaching_0.1.1_x64-setup.exe"
+      "url": "https://github.com/CharmingDays/lol-assist/releases/download/v0.1.1/LoL-Coaching_0.1.1_x64-setup.exe"
     }
   }
 }

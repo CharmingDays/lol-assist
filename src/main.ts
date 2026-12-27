@@ -446,7 +446,7 @@ async function checkForUpdates(fromSettings: boolean) {
     }
   } catch (error) {
     pendingUpdate = null;
-    updateStatus = `Could not check GitHub Releases. ${String(error)} If CharmingDays/lol-assist is private, the installed app cannot download release assets without credentials.`;
+    updateStatus = `Could not check GitHub Releases. ${String(error)}`;
   } finally {
     updateBusy = false;
     if (dashboard) render();

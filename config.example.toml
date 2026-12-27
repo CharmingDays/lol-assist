@@ -20,6 +20,6 @@ player_matches_collection = "player_matches"
 player_timelines_collection = "player_timelines"
 
 [updates]
-# Optional. Needed only if CharmingDays/lol-assist stays private.
+# Optional. Public GitHub Releases do not need a token.
 # Prefer LOL_ASSIST_UPDATE_TOKEN in the environment. Never commit a real token.
 # github_token = ""
