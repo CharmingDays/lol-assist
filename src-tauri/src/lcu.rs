@@ -67,6 +67,7 @@ pub struct LocalPlayer {
     pub riot_id: String,
     pub region: String,
     pub puuid: String,
+    pub profile_icon_id: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -522,6 +523,10 @@ fn local_player_from_summoner(summoner: &Value, region: String) -> LocalPlayer {
             .and_then(|value| value.as_str())
             .unwrap_or("")
             .to_string(),
+        profile_icon_id: summoner
+            .get("profileIconId")
+            .and_then(|value| value.as_i64())
+            .filter(|id| *id > 0),
     }
 }
 
@@ -800,6 +805,7 @@ mod tests {
             riot_id: "Kowaii#NA1".into(),
             region: "North America".into(),
             puuid: "puuid-kowaii".into(),
+            profile_icon_id: None,
         };
         let record =
             record_from_lcu_game(&game, Some(&timeline), &player, &HashMap::new()).unwrap();
@@ -953,6 +959,7 @@ mod tests {
         let snapshot = client.snapshot().await.unwrap();
         assert_eq!(snapshot.player.riot_id, "Kowaii#NA1");
         assert_eq!(snapshot.player.puuid, "puuid-kowaii");
+        assert_eq!(snapshot.player.profile_icon_id, Some(29));
         assert_eq!(snapshot.games.len(), 1);
         assert_eq!(snapshot.games[0].champion, "Ahri");
         assert_eq!(snapshot.games[0].kda_tuple(), (8, 3, 11));
