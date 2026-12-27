@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { csChart, goldLeadChart, sparkline } from "./charts";
+import { killDeathMapHtml } from "./minimap";
 import type { Dashboard, Screen, TrendsView, VersusView } from "./types";
 import "./styles.css";
 
@@ -248,19 +249,8 @@ function lastGameHtml(data: Dashboard) {
           ${goldLeadChart(game.goldLead)}
         </article>
         <article class="panel">
-          <h3>Key moments</h3>
-          <ul class="moments">
-            ${game.keyMoments
-              .map(
-                (moment) => `
-              <li>
-                <span class="moment-time">${escapeHtml(moment.time)}</span>
-                <span class="dot ${moment.tone}"></span>
-                <span>${escapeHtml(moment.text)}</span>
-              </li>`,
-              )
-              .join("")}
-          </ul>
+          <h3>Kills and deaths</h3>
+          ${killDeathMapHtml(game.killDeathMap ?? { markers: [], unplotted: 0 })}
         </article>
       </div>
     </section>
@@ -567,7 +557,7 @@ function previewDashboard(): Dashboard {
       summaryBody: "",
       takeaways: [],
       goldLead: { points: [], deaths: [], yMax: 1 },
-      keyMoments: [],
+      killDeathMap: { markers: [], unplotted: 0 },
     },
     trends: {
       title: "",

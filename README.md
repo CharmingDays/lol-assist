@@ -4,7 +4,7 @@ Personal League of Legends post-game coaching desktop app for Kowaii. Feedback i
 
 The window has three screens:
 
-- **Last game** — review of the match that just ended
+- **Last game** — review of the match that just ended, including a Summoner's Rift map of your kills and deaths
 - **Trends** — recent games, with Last 10 / Last 20 / Last 50
 - **Versus Challenger** — your champion sample beside stored Challenger games
 

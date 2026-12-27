@@ -139,6 +139,8 @@ pub(crate) fn records_from_match(
             first_kill,
             control_wards,
         ) = timeline_stats(timeline, participant_id, opponent_id);
+        let (kill_events, death_events) =
+            crate::minimap::combat_from_timeline(timeline, participant_id);
 
         records.push(GameRecord {
             match_id: match_id.clone(),
@@ -179,6 +181,8 @@ pub(crate) fn records_from_match(
             wards_before_deaths,
             first_kill_minute: first_kill,
             dragon_fight: None,
+            kill_events,
+            death_events,
         });
     }
     records

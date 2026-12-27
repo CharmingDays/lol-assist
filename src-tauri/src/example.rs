@@ -120,13 +120,14 @@ pub fn last_game() -> LastGameReview {
             ],
             y_max: 2000.0,
         },
-        key_moments: vec![
-            KeyMoment { time: "06:20".into(), tone: "good".into(), text: "First kill on Syndra".into() },
-            KeyMoment { time: "14:05".into(), tone: "good".into(), text: "Dragon fight, 2 kills and 1 assist".into() },
-            KeyMoment { time: "20:48".into(), tone: "bad".into(), text: "Died alone in top river".into() },
-            KeyMoment { time: "23:12".into(), tone: "bad".into(), text: "Died in river, Baron lost 28 seconds later".into() },
-            KeyMoment { time: "28:30".into(), tone: "good".into(), text: "Teamfight won, 3 kills for you".into() },
-        ],
+        kill_death_map: KillDeathMap {
+            markers: vec![
+                marker("kill", "06:20", 6.33, 7005.0, 6937.0),
+                marker("death", "20:48", 20.8, 4478.0, 7460.0),
+                marker("death", "23:12", 23.2, 5000.0, 10400.0),
+            ],
+            unplotted: 0,
+        },
     }
 }
 
@@ -376,6 +377,17 @@ fn row(label: &str, you: &str, challenger: &str, difference: &str, bar: f64, ahe
 
 fn pt(minute: f64, value: f64) -> ChartPoint {
     ChartPoint { minute, value }
+}
+
+fn marker(kind: &str, time: &str, minute: f64, x: f64, y: f64) -> MapMarker {
+    let (map_x, map_y) = crate::minimap::map_to_minimap(x, y);
+    MapMarker {
+        kind: kind.into(),
+        time: time.into(),
+        minute,
+        map_x,
+        map_y,
+    }
 }
 
 fn series_cs_50() -> Vec<f64> {

@@ -724,6 +724,8 @@ fn participant_from_json(doc: &Value) -> Option<ParticipantGame> {
                 .unwrap_or_default(),
             first_kill_minute: doc.get("firstKillMinute").and_then(|value| value.as_f64()),
             dragon_fight: None,
+            kill_events: vec![],
+            death_events: vec![],
         },
     })
 }

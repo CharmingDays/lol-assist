@@ -47,10 +47,17 @@ export interface GoldLeadChart {
   yMax: number;
 }
 
-export interface KeyMoment {
+export interface MapMarker {
+  kind: string;
   time: string;
-  tone: string;
-  text: string;
+  minute: number;
+  mapX: number;
+  mapY: number;
+}
+
+export interface KillDeathMap {
+  markers: MapMarker[];
+  unplotted: number;
 }
 
 export interface LastGameReview {
@@ -69,7 +76,7 @@ export interface LastGameReview {
   summaryBody: string;
   takeaways: Takeaway[];
   goldLead: GoldLeadChart;
-  keyMoments: KeyMoment[];
+  killDeathMap: KillDeathMap;
 }
 
 export interface TrendCard {
