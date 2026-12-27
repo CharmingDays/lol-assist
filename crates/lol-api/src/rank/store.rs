@@ -42,21 +42,7 @@ pub fn allowed_database(name: &str) -> Result<String> {
 }
 
 pub fn redact_mongo_uri(uri: &str) -> String {
-    if let Some(scheme_end) = uri.find("://") {
-        let rest = &uri[scheme_end + 3..];
-        if let Some(at) = rest.find('@') {
-            let creds = &rest[..at];
-            if let Some(colon) = creds.find(':') {
-                return format!(
-                    "{}://{}:[redacted]@{}",
-                    &uri[..scheme_end],
-                    &creds[..colon],
-                    &rest[at + 1..]
-                );
-            }
-        }
-    }
-    "mongodb://[redacted]".into()
+    crate::envfile::redact_mongo_uri(uri)
 }
 
 pub fn match_id_of(doc: &Value) -> Option<String> {
@@ -135,15 +121,13 @@ pub struct MongoRankStore {
 
 impl MongoRankStore {
     pub async fn connect_from_env() -> Result<Self> {
-        let uri = std::env::var("MONGODB_URI").map_err(|_| {
-            ApiError::message("MONGODB_URI is not set; local rank data needs MongoDB")
-        })?;
-        if uri.trim().is_empty() {
+        let settings = crate::envfile::mongo_settings();
+        let Some(uri) = settings.uri.filter(|value| !value.trim().is_empty()) else {
             return Err(ApiError::message(
-                "MONGODB_URI is not set; local rank data needs MongoDB",
+                "MONGODB_URI is not set in .env or the environment; local rank data needs MongoDB",
             ));
-        }
-        let database = std::env::var("MONGODB_DATABASE").unwrap_or_else(|_| DATABASE_NAME.into());
+        };
+        let database = settings.database.unwrap_or_else(|| DATABASE_NAME.into());
         Self::connect(&uri, &database).await
     }
 
@@ -152,12 +136,7 @@ impl MongoRankStore {
         let client = tokio::time::timeout(Duration::from_secs(8), Client::with_uri_str(uri))
             .await
             .map_err(|_| ApiError::message("MongoDB connection timed out"))?
-            .map_err(|_| {
-                ApiError::message(format!(
-                    "MongoDB connection failed for {}",
-                    redact_mongo_uri(uri)
-                ))
-            })?;
+            .map_err(|_| ApiError::message("MongoDB connection failed"))?;
         let db = client.database(&database);
         Ok(Self {
             matches: db.collection(MATCHES_COLLECTION),
@@ -261,8 +240,23 @@ mod tests {
 
     #[test]
     fn redacts_mongo_password() {
-        let redacted = redact_mongo_uri("mongodb://coach:secret-pass@orange-pi:27017");
+        let uri = "mongodb://coach:secret-pass@orange-pi:27017";
+        let redacted = redact_mongo_uri(uri);
         assert!(!redacted.contains("secret-pass"));
+        assert!(!redacted.contains(uri));
         assert!(redacted.contains("[redacted]"));
+    }
+
+    #[tokio::test]
+    async fn connection_errors_redact_credentials() {
+        let uri = "not-a-mongo-uri://coach:secret-pass@127.0.0.1:27017";
+        let err = match MongoRankStore::connect(uri, "lol_coaching").await {
+            Ok(_) => panic!("invalid URI should fail"),
+            Err(err) => err,
+        };
+        let text = err.to_string();
+        assert!(!text.contains("secret-pass"));
+        assert!(!text.contains(uri));
+        assert!(!text.contains("mongodb://coach"));
     }
 }

@@ -134,24 +134,31 @@ The client uses a local HTTPS port and a self-signed certificate. Requests go on
 
 ### Configure MongoDB
 
-Do not commit secrets. Use environment variables or a local config file.
+Do not commit secrets. The MongoDB connection string is loaded from a local `.env` file, not from `config.toml` and not from the repository.
 
-Environment variables:
+Copy the example and fill in the placeholders:
 
 ```bash
-MONGODB_URI=mongodb://localhost:27017
-MONGODB_DATABASE=lol_coaching
-LOL_RIOT_ID=Kowaii#NA1
-LOL_REGION=North America
+copy .env.example .env
 ```
 
-Or copy the example config and edit it:
+`.env` is gitignored. `.env.example` contains empty `MONGODB_URI` and `MONGODB_DATABASE` placeholders only.
+
+The desktop app, `organize-matches`, and `local-rank-data` read the same `.env` locations:
+
+1. The file named by `LOL_ASSIST_ENV`, if that variable is set
+2. `.env` beside the running executable, including the installed Windows app folder
+3. The app config directory: `%APPDATA%\lol-assist\.env` on Windows, or `~/.config/lol-assist/.env` on Linux and macOS
+4. `.env` in the current working directory
+5. `.env` in the parent of the current working directory
+
+A process environment variable `MONGODB_URI` or `MONGODB_DATABASE` overrides the file. `config.toml` can still set the database name and collection names. A `mongodb.uri` value in `config.toml` is ignored, so the connection string is not kept there.
+
+`config.toml` remains available for non-secret settings. It is gitignored. You can also point `LOL_ASSIST_CONFIG` at a config file outside the repo.
 
 ```bash
 copy config.example.toml config.toml
 ```
-
-`config.toml` is gitignored. You can also point `LOL_ASSIST_CONFIG` at a config file outside the repo.
 
 The Challenger loader looks for Riot Match-V5 shaped documents:
 

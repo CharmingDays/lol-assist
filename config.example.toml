@@ -12,8 +12,8 @@ region = "North America"
 # current_patch = ""
 
 [mongodb]
-# Prefer MONGODB_URI in the environment so the password never sits in a file.
-# uri = "mongodb://localhost:27017"
+# The connection string is not read from this file. Put MONGODB_URI in .env.
+# A mongodb.uri value here is ignored.
 database = "lol_coaching"
 
 # Collection names used by the collector. Leave these as-is unless your

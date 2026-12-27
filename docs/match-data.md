@@ -70,13 +70,13 @@ Until peer matches exist, the same-rank sample is empty. The planned rank crawl 
 Dry run, no writes:
 
 ```bash
-MONGODB_URI=mongodb://localhost:27017 cargo run --manifest-path src-tauri/Cargo.toml --bin organize-matches
+cargo run --manifest-path src-tauri/Cargo.toml --bin organize-matches
 ```
 
 Apply indexes, deduplication, patch fields, and `match_participants`:
 
 ```bash
-MONGODB_URI=mongodb://localhost:27017 cargo run --manifest-path src-tauri/Cargo.toml --bin organize-matches -- --apply
+cargo run --manifest-path src-tauri/Cargo.toml --bin organize-matches -- --apply
 ```
 
-The tool opens only `MONGODB_DATABASE` (default `lol_coaching`). It does not open a Discord database. Do not commit the URI.
+The tool reads `MONGODB_URI` and `MONGODB_DATABASE` from the same `.env` locations as the desktop app. A process environment variable can override the file. It opens only `MONGODB_DATABASE` (default `lol_coaching`). It does not open a Discord database. Do not commit the URI.

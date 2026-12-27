@@ -105,8 +105,8 @@ Usage:
 
 Environment:
   RIOT_API or RIOT_API_KEY
-  MONGODB_URI
-  MONGODB_DATABASE   must be lol_coaching
+  MONGODB_URI          from .env, or a process environment override
+  MONGODB_DATABASE     from .env; must be lol_coaching
   LOL_REGION         default North America
 
 The Riot API key, LCU password, and MongoDB password are never printed.

@@ -66,7 +66,7 @@ Stored in database `lol_coaching` only:
 - `rank_runs`
 - `rank_meta` — current patch
 
-Needs `RIOT_API` or `RIOT_API_KEY`, `MONGODB_URI`, and the League client signed in. The Discord database is never used.
+Needs `RIOT_API` or `RIOT_API_KEY`, `MONGODB_URI`, and the League client signed in. `MONGODB_URI` and `MONGODB_DATABASE` are read from the same `.env` file as the desktop app, beside the executable or in the app config directory. A process environment variable overrides the file. The Discord database is never used.
 
 ### Command line
 

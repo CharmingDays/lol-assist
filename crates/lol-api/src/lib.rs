@@ -6,6 +6,7 @@
 //! Challenger. Credentials stay in memory and are never written to logs.
 
 pub mod availability;
+pub mod envfile;
 pub mod error;
 pub mod lcu;
 pub mod rank;
@@ -13,6 +14,7 @@ pub mod riot;
 mod secret;
 
 pub use availability::{Availability, Unavailable};
+pub use envfile::{env_file_candidates, mongo_settings, redact_mongo_text, MongoSettings};
 pub use error::{ApiError, Result};
 pub use lcu::{LcuClient, LcuCredentials, LocalPlayerSnapshot};
 pub use rank::{

@@ -5,7 +5,9 @@ use mongodb::Client;
 use serde_json::json;
 
 fn mongo_uri() -> String {
-    std::env::var("MONGODB_URI").unwrap_or_else(|_| "mongodb://127.0.0.1:27017".into())
+    AppConfig::load()
+        .mongodb_uri
+        .unwrap_or_else(|| "mongodb://127.0.0.1:27017".into())
 }
 
 fn match_doc(
