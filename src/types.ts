@@ -16,12 +16,27 @@ export interface DataStatus {
   detail: string;
 }
 
+export interface StatBar {
+  key: string;
+  label: string;
+  value: number | null;
+  display: string;
+  available: boolean;
+}
+
+export interface StatGraph {
+  max: number;
+  bars: StatBar[];
+  missingNote: string | null;
+}
+
 export interface StatCard {
   label: string;
   value: string;
   detail: string;
   comparison: string;
   tone: string;
+  graph: StatGraph;
 }
 
 export interface Takeaway {
@@ -65,6 +80,7 @@ export interface LastGameReview {
   kda: string;
   items: number[];
   stats: StatCard[];
+  comparisonNote: string | null;
   summaryTitle: string;
   summaryBody: string;
   takeaways: Takeaway[];

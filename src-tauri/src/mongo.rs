@@ -1,7 +1,7 @@
 use crate::compare::ComparisonMeta;
 use crate::config::AppConfig;
 use crate::format::{queue_label, role_title};
-use crate::models::{ChartPoint, GameRecord};
+use crate::models::{ChartPoint, GameRecord, ParticipantLine};
 use crate::store;
 use anyhow::{Context, Result};
 use mongodb::bson::{Bson, Document};
@@ -51,8 +51,9 @@ pub async fn load(config: &AppConfig) -> Result<LoadedData> {
 pub(crate) fn index_timelines(docs: &[Value]) -> HashMap<String, Value> {
     let mut map = HashMap::new();
     for doc in docs {
-        if let Some(id) = match_id(doc) {
-            map.insert(id, doc.clone());
+        let unwrapped = crate::organize::unwrap_stored_doc(doc);
+        if let Some(id) = match_id(&unwrapped) {
+            map.insert(id, unwrapped);
         }
     }
     map
@@ -64,39 +65,44 @@ pub(crate) fn records_from_match(
     riot_id: Option<&str>,
     puuid: Option<&str>,
 ) -> Vec<GameRecord> {
-    let info = doc.get("info").unwrap_or(doc);
-    let participants = info
-        .get("participants")
-        .and_then(|value| value.as_array())
-        .cloned()
-        .unwrap_or_default();
+    let doc = crate::organize::unwrap_stored_doc(doc);
+    let info = match doc.get("info") {
+        Some(info) => crate::organize::parse_json_value(info),
+        None => doc.clone(),
+    };
+    let participants = crate::organize::participants(&doc);
     if participants.is_empty() {
         return Vec::new();
     }
-    let match_id = match_id(doc).unwrap_or_default();
+    let match_id = match_id(&doc).unwrap_or_default();
     let timeline = timelines.get(&match_id);
-    let duration = json_i32(info, &["gameDuration"]).unwrap_or(0);
+    let duration = json_i32(&info, &["gameDuration"]).unwrap_or(0);
     let duration_secs = if duration > 10000 {
         duration / 1000
     } else {
         duration
     };
-    let ended = json_i64(info, &["gameEndTimestamp", "gameCreation"]).unwrap_or(0);
-    let queue_id = json_i32(info, &["queueId"]).unwrap_or(0);
+    let ended = json_i64(&info, &["gameEndTimestamp", "gameCreation"]).unwrap_or(0);
+    let queue_id = json_i32(&info, &["queueId"]).unwrap_or(0);
     let queue = queue_label(queue_id, "");
 
     let team_damage = team_damage_map(&participants);
     let team_kills = team_kills_map(&participants);
 
-    let mut records = Vec::new();
+    struct Built {
+        team_id: i32,
+        keep: bool,
+        line: ParticipantLine,
+        record: GameRecord,
+    }
+
+    let mut built = Vec::new();
     for participant in &participants {
-        if let Some(riot_id) = riot_id {
-            if !participant_matches(participant, riot_id, puuid) {
-                continue;
-            }
-        } else if !is_mid(participant) && riot_id.is_none() {
-            // Challenger baseline uses every stored participant for the selected champion later.
-        }
+        let keep = if let Some(riot_id) = riot_id {
+            participant_matches(participant, riot_id, puuid)
+        } else {
+            true
+        };
         let champion = json_str(participant, &["championName"]).unwrap_or_else(|| "Unknown".into());
         let role = json_str(participant, &["teamPosition", "individualPosition", "role"])
             .unwrap_or_else(|| "MIDDLE".into());
@@ -140,48 +146,78 @@ pub(crate) fn records_from_match(
             control_wards,
         ) = timeline_stats(timeline, participant_id, opponent_id);
 
-        records.push(GameRecord {
-            match_id: match_id.clone(),
-            champion,
-            opponent,
+        let line = ParticipantLine {
+            champion: champion.clone(),
             role: role_title(&role),
-            queue: queue.clone(),
-            won: participant
-                .get("win")
-                .and_then(|value| value.as_bool())
-                .unwrap_or(false),
             kills,
             deaths,
             assists,
             cs,
             gold,
             vision,
-            damage_share: if team_dmg > 0.0 {
-                damage / team_dmg
-            } else {
-                0.0
-            },
             kill_participation: kp,
-            control_wards: control_wards.max(
-                json_i32(
-                    participant,
-                    &["detectorWardsPlaced", "visionWardsBoughtInGame"],
-                )
-                .unwrap_or(0),
-            ),
-            cs_at_10,
-            duration_secs,
-            ended_at_ms: ended,
-            items,
-            gold_lead,
-            death_minutes,
-            cs_curve,
-            wards_before_deaths,
-            first_kill_minute: first_kill,
-            dragon_fight: None,
+        };
+        built.push(Built {
+            team_id,
+            keep,
+            line,
+            record: GameRecord {
+                match_id: match_id.clone(),
+                champion,
+                opponent,
+                role: role_title(&role),
+                queue: queue.clone(),
+                won: participant
+                    .get("win")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false),
+                kills,
+                deaths,
+                assists,
+                cs,
+                gold,
+                vision,
+                damage_share: if team_dmg > 0.0 {
+                    damage / team_dmg
+                } else {
+                    0.0
+                },
+                kill_participation: kp,
+                control_wards: control_wards.max(
+                    json_i32(
+                        participant,
+                        &["detectorWardsPlaced", "visionWardsBoughtInGame"],
+                    )
+                    .unwrap_or(0),
+                ),
+                cs_at_10,
+                duration_secs,
+                ended_at_ms: ended,
+                items,
+                gold_lead,
+                death_minutes,
+                cs_curve,
+                wards_before_deaths,
+                first_kill_minute: first_kill,
+                dragon_fight: None,
+                enemies: Vec::new(),
+            },
         });
     }
-    records
+
+    built
+        .iter()
+        .filter(|row| row.keep)
+        .map(|row| {
+            let mut record = row.record.clone();
+            record.enemies = built
+                .iter()
+                .filter(|other| other.team_id != row.team_id)
+                .map(|other| other.line.clone())
+                .collect();
+            record
+        })
+        .collect()
 }
 
 fn timeline_stats(
@@ -208,7 +244,11 @@ fn timeline_stats(
             0,
         );
     };
-    let info = timeline.get("info").unwrap_or(timeline);
+    let timeline = crate::organize::unwrap_stored_doc(timeline);
+    let info = match timeline.get("info") {
+        Some(info) => crate::organize::parse_json_value(info),
+        None => timeline.clone(),
+    };
     let frames = info
         .get("frames")
         .and_then(|value| value.as_array())
@@ -327,16 +367,6 @@ fn split_riot_id(riot_id: &str) -> (String, String) {
     }
 }
 
-fn is_mid(participant: &Value) -> bool {
-    matches!(
-        json_str(participant, &["teamPosition", "individualPosition"])
-            .unwrap_or_default()
-            .to_uppercase()
-            .as_str(),
-        "MIDDLE" | "MID"
-    )
-}
-
 fn opposing_laner(participants: &[Value], team_id: i32, role: &str) -> Option<String> {
     participants.iter().find_map(|participant| {
         let other_team = json_i32(participant, &["teamId"]).unwrap_or(0);
@@ -440,7 +470,7 @@ fn json_f64(value: &Value, keys: &[&str]) -> Option<f64> {
 
 pub(crate) fn bson_to_json(doc: Document) -> Value {
     let bson = Bson::Document(doc);
-    bson.into_relaxed_extjson()
+    crate::organize::unwrap_stored_doc(&bson.into_relaxed_extjson())
 }
 
 #[cfg(test)]
@@ -459,5 +489,63 @@ mod tests {
         assert!(!text.contains("secret-pass"));
         assert!(!text.contains(uri));
         assert!(!text.contains("mongodb://coach"));
+    }
+
+    #[test]
+    fn nested_match_documents_keep_enemy_team_stats() {
+        let doc = serde_json::json!({
+            "data": {
+                "metadata": { "matchId": "NA1_NEST" },
+                "info": {
+                    "gameDuration": 1800,
+                    "gameEndTimestamp": 1000,
+                    "queueId": 420,
+                    "participants": [
+                        {
+                            "puuid": "me",
+                            "riotIdGameName": "Kowaii",
+                            "riotIdTagline": "NA1",
+                            "participantId": 1,
+                            "teamId": 100,
+                            "championName": "Kaisa",
+                            "teamPosition": "BOTTOM",
+                            "win": true,
+                            "kills": 5,
+                            "deaths": 5,
+                            "assists": 11,
+                            "totalMinionsKilled": 239,
+                            "neutralMinionsKilled": 0,
+                            "goldEarned": 14254,
+                            "visionScore": 28,
+                            "totalDamageDealtToChampions": 22000
+                        },
+                        {
+                            "puuid": "opp",
+                            "participantId": 6,
+                            "teamId": 200,
+                            "championName": "Tristana",
+                            "teamPosition": "BOTTOM",
+                            "win": false,
+                            "kills": 4,
+                            "deaths": 6,
+                            "assists": 7,
+                            "totalMinionsKilled": 210,
+                            "neutralMinionsKilled": 0,
+                            "goldEarned": 12800,
+                            "visionScore": 18,
+                            "totalDamageDealtToChampions": 18000
+                        }
+                    ]
+                }
+            }
+        });
+        let records = records_from_match(&doc, &HashMap::new(), Some("Kowaii#NA1"), Some("me"));
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].champion, "Kaisa");
+        assert_eq!(records[0].opponent, "Tristana");
+        assert_eq!(records[0].enemies.len(), 1);
+        assert_eq!(records[0].enemies[0].champion, "Tristana");
+        assert_eq!(records[0].enemies[0].cs, 210);
+        assert_eq!(records[0].enemies[0].gold, 12800);
     }
 }

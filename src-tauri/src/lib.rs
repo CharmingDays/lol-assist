@@ -275,8 +275,8 @@ async fn build_session(config: &AppConfig) -> SessionCache {
         };
     }
 
-    let last = coach::last_game_review(&snapshot.games, &challenger_games)
-        .unwrap_or_else(empty_last_game);
+    let last =
+        coach::last_game_review(&snapshot.games, &challenger_games).unwrap_or_else(empty_last_game);
     let default_champion = snapshot
         .games
         .first()
@@ -438,6 +438,7 @@ fn empty_last_game() -> LastGameReview {
         kda: String::new(),
         items: Vec::new(),
         stats: Vec::new(),
+        comparison_note: None,
         summary_title: String::new(),
         summary_body: String::new(),
         takeaways: Vec::new(),
@@ -514,7 +515,9 @@ fn asset_paths(kind: &str, key: &str) -> Vec<String> {
             } else {
                 vec![
                     format!("/lol-game-data/assets/v1/champion-splashes/{id}/{id}000.jpg"),
-                    format!("/lol-game-data/assets/v1/champion-splashes/uncentered/{id}/{id}000.jpg"),
+                    format!(
+                        "/lol-game-data/assets/v1/champion-splashes/uncentered/{id}/{id}000.jpg"
+                    ),
                 ]
             }
         }

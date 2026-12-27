@@ -1,4 +1,4 @@
-import type { ChartPoint, CsChart, GoldLeadChart } from "./types";
+import type { ChartPoint, CsChart, GoldLeadChart, StatGraph } from "./types";
 
 const CYAN = "#36c5d9";
 const GOLD = "#d9b25f";
@@ -96,6 +96,37 @@ export function csChart(chart: CsChart): string {
       <text x="${x(30) - 6}" y="${y(chart.youEnd) + 16}" text-anchor="end" fill="${CYAN}" font-size="11">You ${Math.round(chart.youEnd)}</text>
     </svg>
   `;
+}
+
+export function statCompareChart(graph: StatGraph, label: string): string {
+  const max = Math.max(graph.max || 0, 0.01);
+  const rows = graph.bars
+    .map((bar) => {
+      const width =
+        bar.available && bar.value !== null
+          ? Math.max(4, Math.min(100, (Math.max(bar.value, 0) / max) * 100))
+          : 0;
+      const value = bar.available ? bar.display : "—";
+      const fill = bar.available
+        ? `<span class="stat-bar-fill ${escapeXml(bar.key)}" style="width:${width}%"></span>`
+        : "";
+      return `
+        <div class="stat-bar-row ${bar.available ? "" : "missing"}">
+          <span class="stat-bar-label">${escapeXml(bar.label)}</span>
+          <span class="stat-bar-track ${bar.available ? "" : "empty"}">${fill}</span>
+          <span class="stat-bar-value ${escapeXml(bar.key)}">${escapeXml(value)}</span>
+        </div>`;
+    })
+    .join("");
+  return `<div class="stat-chart" role="img" aria-label="${escapeXml(label)} comparison">${rows}</div>`;
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
 }
 
 function linePath(points: ChartPoint[], x: (n: number) => number, y: (n: number) => number): string {
