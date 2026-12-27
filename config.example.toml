@@ -20,7 +20,9 @@ database = "lol_coaching"
 # local copy uses different names. The app also tries common alternatives.
 matches_collection = "matches"
 timelines_collection = "timelines"
-player_matches_collection = "player_matches"
+# Local-player Match-V5 documents. Do not point this at player_matches;
+# that collection holds Challenger link rows ({ puuid, match_id }).
+player_matches_collection = "local_player_matches"
 player_timelines_collection = "player_timelines"
 
 [updates]

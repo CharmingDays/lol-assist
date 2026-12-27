@@ -93,7 +93,7 @@ impl Default for AppConfig {
             mongodb_database: "lol_coaching".into(),
             matches_collection: "matches".into(),
             timelines_collection: "timelines".into(),
-            player_matches_collection: "player_matches".into(),
+            player_matches_collection: "local_player_matches".into(),
             player_timelines_collection: "player_timelines".into(),
             update_token: None,
             config_path: None,

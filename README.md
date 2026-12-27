@@ -116,7 +116,7 @@ The home page opens immediately, with placeholders while match data is still loa
 
 Feedback is shown after a game ends. While a game is in progress, the Last game screen stays on the previous finished match.
 
-The local player is the account currently signed in to the League client. The app reads Riot ID (`gameName#tagLine`), region, and PUUID from `/lol-summoner/v1/current-summoner`. It does not ask you to type a Riot ID for the main screens. LCU is not used to load match history.
+The local player is the account currently signed in to the League client. The app reads Riot ID (`gameName#tagLine`), region, and the client PUUID from `/lol-summoner/v1/current-summoner`. Match-V5 needs the encrypted Riot API PUUID, so the app looks that id up with Account-V1 `accounts/by-riot-id` and uses it for match history, stored-history lookup, and last-match metadata. It does not ask you to type a Riot ID for the main screens. LCU is not used to load match history.
 
 Client credentials come from the League `lockfile`, or from the `LeagueClientUx` process command line (`--app-port` and `--remoting-auth-token`). The password stays in memory. It is not logged, displayed, or written to the repo.
 
@@ -127,13 +127,14 @@ LCU endpoints used:
 - `GET /lol-gameflow/v1/gameflow-phase`
 - champion, item, and splash assets from `/lol-game-data/assets/v1/`
 
-Riot Match-V5 endpoints used for the local player's last 50 games:
+Riot endpoints used for the local player's last 50 games:
 
+- `GET /riot/account/v1/accounts/by-riot-id/{gameName}/{tagLine}`
 - `GET /lol/match/v5/matches/by-puuid/{puuid}/ids`
 - `GET /lol/match/v5/matches/{matchId}`
 - `GET /lol/match/v5/matches/{matchId}/timeline`
 
-Fetched matches are stored in `player_matches` and timelines in `player_timelines`. The newest stored match id is kept in `player_history_meta`. Later launches read that last known match id, collect only newer match ids from Riot, and combine those with the stored games to form the current set of 50. Match details and timelines already in the database are not downloaded again.
+Fetched matches are stored in `local_player_matches` and timelines in `player_timelines`. `player_matches` stays the Challenger collector's link collection and is not overwritten with full match documents. Each match and timeline is saved as soon as it is downloaded, and `player_history_meta` records progress after every stored game. If the app closes mid-fetch, the next launch reuses matches already in MongoDB and downloads only the missing ones. The newest stored match id is kept so later launches collect only newer match ids from Riot and combine those with the stored games to form the current set of 50.
 
 The client uses a local HTTPS port and a self-signed certificate. Requests go only to `127.0.0.1`.
 
@@ -172,7 +173,7 @@ The Challenger loader looks for Riot Match-V5 shaped documents:
 | Challenger match details | `matches` | `match_details`, `challenger_matches` |
 | Challenger timelines | `timelines` | `match_timelines` |
 
-Player match collections store the local player's Riot Match-V5 games after the first successful fetch. The three screens use the signed-in League client account for identity, then Riot match history for those games.
+`local_player_matches` stores the local player's Riot Match-V5 games after the first successful fetch. `player_matches` is left as Challenger link data. The three screens use the signed-in League client account for identity, then Riot match history for those games.
 
 A document should look like a Riot match or timeline payload, with `metadata.matchId` and `info.participants` / `info.frames`. Collector documents that store the same payload under `match`, `timeline`, or `data` are also read, including when `info` is stored as a JSON string. Collection names can be changed in config.
 
