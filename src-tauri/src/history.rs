@@ -107,6 +107,7 @@ pub fn history_player(local: &LocalPlayer, api_puuid: &str) -> LocalPlayer {
         riot_id: local.riot_id.clone(),
         region: local.region.clone(),
         puuid: api_puuid.to_string(),
+        profile_icon_id: local.profile_icon_id,
     }
 }
 
@@ -630,6 +631,7 @@ mod tests {
             riot_id: "Kowaii#NA1".into(),
             region: "North America".into(),
             puuid: "me".into(),
+            profile_icon_id: None,
         }
     }
 
@@ -912,6 +914,7 @@ mod tests {
             riot_id: "grow everyday#NA1".into(),
             region: "North America".into(),
             puuid: "api-puuid-78-characters-long-enough-for-this-test-value-0001".into(),
+            profile_icon_id: None,
         };
         save_player_match(&config, &player, &sample_match("NA1_LOCAL"))
             .await

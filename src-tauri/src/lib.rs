@@ -13,6 +13,7 @@ mod models;
 pub mod mongo;
 mod organize;
 mod patch;
+mod profile;
 pub mod store;
 
 use base64::Engine;
@@ -322,6 +323,7 @@ async fn run_dashboard_load(app: AppHandle, config: AppConfig) {
             if let Some(credentials) = discover_client() {
                 if let Ok(fresh) = LcuClient::connect(credentials) {
                     if let Ok((fresh, player)) = player_retrying(fresh.clone()).await {
+                        profile::remember(&player);
                         dashboard = dashboard.with_player(PlayerIdentity {
                             riot_id: player.riot_id,
                             region: player.region,
@@ -346,6 +348,7 @@ async fn run_dashboard_load(app: AppHandle, config: AppConfig) {
         }
     };
 
+    profile::remember(&local_player);
     let player = PlayerIdentity {
         riot_id: local_player.riot_id.clone(),
         region: local_player.region.clone(),
@@ -937,11 +940,16 @@ fn unavailable_dashboard(
 }
 
 fn fallback_player(region: Option<String>) -> PlayerIdentity {
+    let live_region = region.filter(|value| !value.is_empty() && value != "Unknown region");
+    if let Some(saved) = profile::load() {
+        return PlayerIdentity {
+            riot_id: saved.riot_id,
+            region: live_region.unwrap_or(saved.region),
+        };
+    }
     PlayerIdentity {
         riot_id: "Summoner#NA1".into(),
-        region: region
-            .filter(|value| !value.is_empty() && value != "Unknown region")
-            .unwrap_or_else(|| "North America".into()),
+        region: live_region.unwrap_or_else(|| "North America".into()),
     }
 }
 
@@ -1130,8 +1138,68 @@ pub fn run() {
 mod tests {
     use super::*;
 
+    struct IsolatedProfile {
+        _guard: std::sync::MutexGuard<'static, ()>,
+        previous: Option<std::ffi::OsString>,
+        path: std::path::PathBuf,
+    }
+
+    impl IsolatedProfile {
+        fn missing() -> Self {
+            let guard = profile::PROFILE_ENV.lock().unwrap();
+            let previous = std::env::var_os("LOL_ASSIST_PROFILE");
+            let path = std::env::temp_dir().join(format!(
+                "lol-assist-missing-profile-{}-{}.json",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let _ = std::fs::remove_file(&path);
+            unsafe {
+                std::env::set_var("LOL_ASSIST_PROFILE", &path);
+            }
+            Self {
+                _guard: guard,
+                previous,
+                path,
+            }
+        }
+
+        fn with_saved(player: &lcu::LocalPlayer) -> Self {
+            let isolated = Self::missing();
+            profile::save_to(&isolated.path, player).unwrap();
+            isolated
+        }
+    }
+
+    impl Drop for IsolatedProfile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+            match &self.previous {
+                Some(value) => unsafe {
+                    std::env::set_var("LOL_ASSIST_PROFILE", value);
+                },
+                None => unsafe {
+                    std::env::remove_var("LOL_ASSIST_PROFILE");
+                },
+            }
+        }
+    }
+
+    fn saved_player() -> lcu::LocalPlayer {
+        lcu::LocalPlayer {
+            riot_id: "grow everyday#NA1".into(),
+            region: "North America".into(),
+            puuid: "puuid-local".into(),
+            profile_icon_id: Some(29),
+        }
+    }
+
     #[test]
     fn unavailable_dashboard_does_not_use_example_source() {
+        let _profile = IsolatedProfile::missing();
         let config = AppConfig::default();
         let dashboard = unavailable_dashboard(
             &config,
@@ -1157,6 +1225,7 @@ mod tests {
 
     #[test]
     fn loading_dashboard_opens_without_waiting_for_match_history() {
+        let _profile = IsolatedProfile::missing();
         let config = AppConfig::default();
         let dashboard = loading_dashboard(&config);
         assert_eq!(dashboard.status.source, "loading");
@@ -1187,6 +1256,7 @@ mod tests {
             riot_id: "Kowaii#NA1".into(),
             region: "North America".into(),
             puuid: "puuid-kowaii".into(),
+            profile_icon_id: None,
         };
         let record = lcu::record_from_lcu_game(
             &game,
@@ -1224,6 +1294,7 @@ mod tests {
 
     #[test]
     fn connected_unavailable_dashboard_does_not_use_demo_player() {
+        let _profile = IsolatedProfile::missing();
         let config = AppConfig::default();
         let dashboard = unavailable_dashboard(
             &config,
@@ -1243,13 +1314,52 @@ mod tests {
 
     #[test]
     fn fallback_player_keeps_a_known_region() {
+        let _profile = IsolatedProfile::missing();
         let player = fallback_player(Some("EU West".into()));
         assert_eq!(player.riot_id, "Summoner#NA1");
         assert_eq!(player.region, "EU West");
     }
 
     #[test]
+    fn missing_client_uses_the_last_saved_profile() {
+        let _profile = IsolatedProfile::with_saved(&saved_player());
+        let config = AppConfig::default();
+        let dashboard = unavailable_dashboard(
+            &config,
+            "League client not running",
+            "lcu-unavailable",
+            "League client is not running.",
+            None,
+            false,
+            false,
+            0,
+            0,
+        );
+        assert_eq!(dashboard.player.riot_id, "grow everyday#NA1");
+        assert_eq!(dashboard.player.region, "North America");
+        assert_eq!(dashboard.status.source, "lcu-unavailable");
+    }
+
+    #[test]
+    fn loading_dashboard_uses_the_last_saved_profile() {
+        let _profile = IsolatedProfile::with_saved(&saved_player());
+        let dashboard = loading_dashboard(&AppConfig::default());
+        assert_eq!(dashboard.player.riot_id, "grow everyday#NA1");
+        assert_eq!(dashboard.player.region, "North America");
+        assert!(dashboard.status.loading);
+    }
+
+    #[test]
+    fn saved_profile_keeps_a_live_region_when_identity_cannot_be_read() {
+        let _profile = IsolatedProfile::with_saved(&saved_player());
+        let player = fallback_player(Some("EU West".into()));
+        assert_eq!(player.riot_id, "grow everyday#NA1");
+        assert_eq!(player.region, "EU West");
+    }
+
+    #[test]
     fn riot_error_dashboard_keeps_the_signed_in_name() {
+        let _profile = IsolatedProfile::missing();
         let config = AppConfig::default();
         let player = PlayerIdentity {
             riot_id: "grow everyday#NA1".into(),
@@ -1274,6 +1384,7 @@ mod tests {
 
     #[test]
     fn forced_refresh_keeps_the_signed_in_player_while_loading() {
+        let _profile = IsolatedProfile::missing();
         let config = AppConfig::default();
         let dashboard = loading_dashboard(&config).with_player(PlayerIdentity {
             riot_id: "grow everyday#NA1".into(),

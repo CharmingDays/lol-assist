@@ -8,7 +8,7 @@ The window has three screens:
 - **Trends** — recent games, with Last 10 / Last 20
 - **Versus Challenger** — your champion sample beside stored Challenger games
 
-The window opens on the home page immediately. The League client identifies the signed-in summoner, profile, and region. The last 20 finished games come from the Riot Games API, and matches already stored in MongoDB are reused. If the client is not running, the window says so. It does not present example games as your match history. `crates/lol-api` is the shared LCU and Riot Games API layer, including the local rank-data crawler.
+The window opens on the home page immediately. The League client identifies the signed-in summoner, profile, and region. That signed-in profile is saved on this PC. The last 20 finished games come from the Riot Games API, and matches already stored in MongoDB are reused. If the client is not running, the window says so and the sidebar shows the last saved profile. If no profile has been saved yet, the sidebar stays on Summoner#NA1. It does not present example games as your match history. `crates/lol-api` is the shared LCU and Riot Games API layer, including the local rank-data crawler.
 
 ## Requirements
 
@@ -116,7 +116,7 @@ The home page opens immediately, with placeholders while match data is still loa
 
 Feedback is shown after a game ends. While a game is in progress, the Latest game screen stays on the previous finished match.
 
-The local player is the account currently signed in to the League client. The app reads Riot ID (`gameName#tagLine`), region, and the client PUUID from `/lol-summoner/v1/current-summoner`. Match-V5 needs the encrypted Riot API PUUID, so the app looks that id up with Account-V1 `accounts/by-riot-id` and uses it for match history, stored-history lookup, and last-match metadata. It does not ask you to type a Riot ID for the main screens. LCU is not used to load match history.
+The local player is the account currently signed in to the League client. The app reads Riot ID (`gameName#tagLine`), region, profile icon, and the client PUUID from `/lol-summoner/v1/current-summoner`. After a successful read, that profile is saved to `%APPDATA%\lol-assist\last-profile.json` on Windows, or `~/.config/lol-assist/last-profile.json` on Linux and macOS. The file keeps the Riot ID, region, PUUID, and profile icon id. It does not store the LCU password, Riot API key, or MongoDB connection string. When the League client is detected, the app uses the current signed-in user and updates the saved profile. When the client is not detected, the sidebar loads that last saved profile. If no profile has ever been saved, the sidebar stays on Summoner#NA1. Match-V5 needs the encrypted Riot API PUUID, so the app looks that id up with Account-V1 `accounts/by-riot-id` and uses it for match history, stored-history lookup, and last-match metadata. It does not ask you to type a Riot ID for the main screens. LCU is not used to load match history.
 
 Client credentials come from the League `lockfile`, or from the `LeagueClientUx` process command line (`--app-port` and `--remoting-auth-token`). The password stays in memory. It is not logged, displayed, or written to the repo.
 

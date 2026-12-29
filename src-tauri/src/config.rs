@@ -147,7 +147,7 @@ fn find_config_path() -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-fn dirs_config_dir() -> Option<PathBuf> {
+pub fn dirs_config_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         env::var_os("APPDATA").map(PathBuf::from)
     } else {
